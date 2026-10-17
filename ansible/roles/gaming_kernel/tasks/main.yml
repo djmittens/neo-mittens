@@ -140,6 +140,7 @@
   ansible.builtin.find:
     paths: /boot/loader/entries
     patterns: "*.conf"
+    excludes: "rescue*.conf"  # the installer/rescue entry boots with its own options
   register: sdboot_entries
   become: true
   when: bootloader == 'systemd-boot' and not kernel_cmdline_file.stat.exists
