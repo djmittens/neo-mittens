@@ -200,6 +200,15 @@ Anything added to this bridge should keep total request volume low — prefer
 one long-lived request over many short ones, and never add a fast retry
 loop for the "bnetswitch is down" case.
 
+The same goes for pushes driven by gateway events. `/lfg/message` and
+`/voice/state` are skipped when the body matches what bnetswitch was last
+told, because events repeat: an op 14 subscription that listed every LFG
+voice channel of the session (0.13.0–0.13.3) made each LFG post arrive
+11–36 times, roughly 2k requests an hour on a busy evening. The crash
+reports for the Firefox extension process (`MOZ_CRASH(OOM)`,
+`RemoteType=extension`) are this failure. Keep op 14 to the newest LFG
+channel plus the VC you're in.
+
 Run the SSE frame-parser tests with:
 
 ```sh

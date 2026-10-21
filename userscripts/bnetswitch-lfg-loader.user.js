@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         bnetswitch LFG bridge
 // @namespace    https://github.com/xyzyx/neo-mittens
-// @version      1.1.0
+// @version      1.1.1
 // @description  [loader] Auto-fetches the live bnetswitch userscript from http://127.0.0.1:7172 and caches it via GM_setValue. Reloads only when not in voice. Install once via http://127.0.0.1:7172/bnetswitch-lfg-loader.user.js -- never touch again.
 // @match        https://discord.com/*
 // @match        https://canary.discord.com/*
@@ -118,6 +118,10 @@
   let updatePending = false;
   let voicePollHandle = null;
   let bannerEl = null;
+  // Hash of what's in GM storage now. Comparing against the boot-time hash
+  // instead re-wrote the whole script into storage on every poll for as
+  // long as an update sat queued behind a voice call.
+  let storedHash = cachedHash;
 
   function fetchAndCache(isFirstFetch) {
     GM_xmlhttpRequest({
@@ -150,13 +154,14 @@
           return;
         }
         const newHash = hashCode(code);
-        if (newHash === cachedHash) {
-          // No change.
+        if (newHash === storedHash) {
+          // No change (or already cached and waiting to be applied).
           return;
         }
         try {
           GM_setValue(CACHE_KEY, code);
           GM_setValue(HASH_KEY, newHash);
+          storedHash = newHash;
         } catch (e) {
           console.error("[bnetswitch-loader] GM_setValue failed:", e);
           return;
@@ -320,6 +325,6 @@
   } catch (_) {}
 
   console.log(
-    "[bnetswitch-loader] v1.1.0 active, will fetch from " + REMOTE_URL
+    "[bnetswitch-loader] v1.1.1 active, will fetch from " + REMOTE_URL
   );
 })();

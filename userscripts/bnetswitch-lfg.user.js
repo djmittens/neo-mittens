@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         bnetswitch LFG bridge
 // @namespace    https://github.com/xyzyx/neo-mittens
-// @version      0.13.3
+// @version      0.13.4
 // @description  Overwatch LFG bridge and voice companion: avatars, speaker highlights, moderation shortcuts, and persistent voice history in bnetswitch.
 // @match        https://discord.com/*
 // @match        https://canary.discord.com/*
@@ -93,7 +93,7 @@
   // this file. Exposed via bnetswitchLfgDiagnose so we can confirm
   // which build is actually loaded after a TM update or loader reload
   // (the @version banner is only visible in TM's UI).
-  const USERSCRIPT_VERSION = "0.13.3";
+  const USERSCRIPT_VERSION = "0.13.4";
 
   // Per-userscript-instance ID for multi-browser leader election.
   // bnetswitch elects the most-recently-registered tab as primary
@@ -162,6 +162,16 @@
     ready: false,
     discordSessionId: null,
   };
+
+  // Every VOICE_STATE_UPDATE and member-list row in a 1M-member guild
+  // carries a user, so GW.users / GW.members would grow for as long as the
+  // tab stays open. Keep the most recently seen; Map order doubles as LRU.
+  const IDENTITY_CACHE_LIMIT = 20000;
+  function cacheIdentity(map, key, value) {
+    map.delete(key);
+    map.set(key, value);
+    if (map.size > IDENTITY_CACHE_LIMIT) map.delete(map.keys().next().value);
+  }
 
   // -------------------------------------------------------------------------
   // In-voice flag default-false safety timeout
@@ -399,12 +409,12 @@
 
       case "GUILD_MEMBER_UPDATE":
         ingestMember(d, d.guild_id);
-        scheduleRoster();
+        if (inMyVoiceChannel(d.user?.id)) scheduleRoster();
         break;
 
       case "GUILD_MEMBERS_CHUNK":
         for (const member of d.members || []) ingestMember(member, d.guild_id);
-        scheduleRoster();
+        if ((d.members || []).some((m) => inMyVoiceChannel(m.user?.id))) scheduleRoster();
         break;
 
       case "INTERACTION_SUCCESS":
@@ -437,6 +447,11 @@
         for (const [userId, channelId] of GW.userVoiceChannel) {
           if (channelId === d.id) GW.userVoiceChannel.delete(userId);
         }
+        // LFG VCs churn all session long; drop everything keyed by them.
+        subscribedChannels.delete(`${d.guild_id}:${d.id}`);
+        lastVoiceCount.delete(d.id);
+        connectDenials.delete(d.id);
+        voiceOwners.delete(d.id);
         scheduleRoster();
         break;
 
@@ -578,7 +593,7 @@
       guild_id: channel.guild_id ?? previous.guild_id,
       parent_id: channel.parent_id !== undefined ? channel.parent_id : previous.parent_id || null,
     });
-    scheduleRoster();
+    if (!GW.meId || channel.id === GW.userVoiceChannel.get(GW.meId)) scheduleRoster();
   }
 
   /** Cache a user's identity, notably their "server tag".
@@ -604,7 +619,7 @@
       tag = typeof pg.tag === "string" && pg.tag.length ? pg.tag : null;
       tagEnabled = pg.identity_enabled !== false && !!tag;
     }
-    GW.users.set(user.id, {
+    cacheIdentity(GW.users, user.id, {
       username: user.username || prev.username || null,
       global_name: user.global_name || prev.global_name || null,
       // Per-server nickname -- the name shown in the voice channel. Keep
@@ -623,7 +638,7 @@
     if (!guildId) return;
     const key = `${guildId}:${member.user.id}`;
     const previous = GW.members.get(key) || {};
-    GW.members.set(key, {
+    cacheIdentity(GW.members, key, {
       nick: member.nick !== undefined ? member.nick : previous.nick,
       avatar: member.avatar !== undefined ? member.avatar : previous.avatar,
     });
@@ -713,7 +728,19 @@
         } catch (_) {}
       }
     }
-    scheduleRoster();
+    // Only our own channel feeds the roster. Rescheduling on every voice
+    // change in a 1M-member guild kept pushRoster's DOM scans running
+    // back-to-back for the whole call.
+    const myChannel = GW.userVoiceChannel.get(GW.meId);
+    if (!GW.meId || vs.user_id === GW.meId ||
+        (myChannel && (prevChannelId === myChannel || vs.channel_id === myChannel))) {
+      scheduleRoster();
+    }
+  }
+
+  function inMyVoiceChannel(userId) {
+    const mine = GW.userVoiceChannel.get(GW.meId);
+    return !!mine && GW.userVoiceChannel.get(userId) === mine;
   }
 
   // Channels we've seen referenced in an LFG embed. Only push voice
@@ -748,14 +775,20 @@
   // for. Discord scales op 14 subscriptions per channel; sending the
   // same channel twice is a no-op but burns bandwidth.
   const subscribedChannels = new Set(); // "guild_id:channel_id"
+  // guild_id -> the VC we were sitting in when its last op 14 went out.
+  const subscribedVoiceChannel = new Map();
   function subscribeToGuildVoice(guildId, vcChannelId) {
     if (!guildId) return;
     const channelKey = vcChannelId ? `${guildId}:${vcChannelId}` : null;
+    let myChannel = GW.userVoiceChannel.get(GW.meId) || null;
+    if (myChannel && GW.channels.get(myChannel)?.guild_id !== guildId) myChannel = null;
     const haveGuild = subscribedGuilds.has(guildId);
     const haveChannel = channelKey ? subscribedChannels.has(channelKey) : true;
-    if (haveGuild && haveChannel) return;
+    const voiceMoved = (subscribedVoiceChannel.get(guildId) || null) !== myChannel;
+    if (haveGuild && haveChannel && !voiceMoved) return;
     subscribedGuilds.add(guildId);
     if (channelKey) subscribedChannels.add(channelKey);
+    subscribedVoiceChannel.set(guildId, myChannel);
     // Build channels map: Discord large guilds (100k+ members like
     // the OW guild) require per-channel range subscriptions to start
     // streaming voice/presence events. Empty `channels: {}` returns
@@ -766,13 +799,16 @@
     // Range [[0, 99]] = top-100 members visible. Any positive range
     // works for our purposes -- we just need Discord to flag the
     // channel as "actively viewed" so voice events flow.
+    //
+    // An op 14 REPLACES the guild's channel ranges, so carry the VC we're
+    // sitting in alongside the newest LFG channel -- and nothing else. An
+    // earlier version re-sent every LFG VC seen this session (hundreds, most
+    // already deleted). With that subscription live, each LFG MESSAGE_CREATE
+    // was seen 11-36 times on the socket Discord's own client reads; after
+    // Discord re-identified (dropping our subscription) it was seen once.
     const channels = {};
-    // An op 14 updates the guild's channel ranges. Sending only the newest
-    // LFG channel can drop the subscription to the VC we just joined.
-    for (const key of subscribedChannels) {
-      const [guild, channel] = key.split(":");
-      if (guild === guildId) channels[channel] = [[0, 99]];
-    }
+    if (vcChannelId) channels[vcChannelId] = [[0, 99]];
+    if (myChannel) channels[myChannel] = [[0, 99]];
     try {
       document.dispatchEvent(
         new CustomEvent("__bnetswitch_subscribe_guild__", {
@@ -826,12 +862,29 @@
       // saw CHANNEL_CREATE for it. Definitely unknown.
       users = null;
     }
+    const capacity = ch?.user_limit || null;
+    // A gateway re-identify replays every voice state in the guild, which
+    // used to re-push every tracked VC at once (25 requests in 1ms).
+    const key = `${users}/${capacity}`;
+    if (lastVoiceCount.get(channelId) === key) return;
+    lastVoiceCount.delete(channelId);
+    lastVoiceCount.set(channelId, key);
+    while (lastVoiceCount.size > 1000) lastVoiceCount.delete(lastVoiceCount.keys().next().value);
     bnetRequest("POST", "/voice/state", {
       channel_id: channelId,
       users,
-      capacity: ch?.user_limit || null,
-    }).catch((e) => debug("voice-state push failed:", e.message));
+      capacity,
+    }).catch((e) => {
+      if (lastVoiceCount.get(channelId) === key) lastVoiceCount.delete(channelId);
+      debug("voice-state push failed:", e.message);
+    });
   }
+
+  // What bnetswitch was last told, so repeats cost no GM request. Each GM
+  // request leaves a record in Tampermonkey's background page (see
+  // bnetRequest). Cleared when bnetswitch restarts with empty state.
+  const lastVoiceCount = new Map(); // channel_id -> "users/capacity"
+  const lastLfgPost = new Map();    // message_id -> JSON body
 
   // ============================================================================
   // LFG message extraction (from gateway JSON, not DOM)
@@ -973,6 +1026,17 @@
       guild_id: msg.guild_id || null,
     };
 
+    // MESSAGE_UPDATEs that touch nothing we forward, and gateway
+    // redeliveries of the same event, would otherwise each cost a request.
+    const body = JSON.stringify(payload);
+    if (lastLfgPost.get(msg.id) === body) {
+      stats.lfg_posts_deduped = (stats.lfg_posts_deduped || 0) + 1;
+      return;
+    }
+    lastLfgPost.delete(msg.id);
+    lastLfgPost.set(msg.id, body);
+    while (lastLfgPost.size > 500) lastLfgPost.delete(lastLfgPost.keys().next().value);
+
     debug("posting LFG", payload.author, payload.description, vcUsers + "/" + vcCapacity);
     stats.posts_attempted++;
     bnetRequest("POST", "/lfg/message", payload)
@@ -982,11 +1046,13 @@
       })
       .catch((e) => {
         stats.posts_failed++;
+        if (lastLfgPost.get(msg.id) === body) lastLfgPost.delete(msg.id);
         warn("post /lfg/message failed:", e.message);
       });
   }
 
   function postLfgRemove(messageId) {
+    lastLfgPost.delete(messageId);
     debug("posting LFG removal", messageId);
     bnetRequest("POST", "/lfg/remove", { message_id: messageId }).catch((e) =>
       warn("post /lfg/remove failed:", e.message)
@@ -1500,16 +1566,23 @@
         // Read cached exports only; never execute Discord module factories.
         let voiceStores = null;
         let storeDiscoveryAt = 0;
+        let webpackRequire = null;
         function findVoiceStores(required = 'voice') {
           if (voiceStores?.[required]) return voiceStores;
-          if (Date.now() - storeDiscoveryAt < 5000) return voiceStores;
+          // Each pass walks every loaded module; a store still missing after
+          // one is probably renamed, not late.
+          if (Date.now() - storeDiscoveryAt < 30000) return voiceStores;
           storeDiscoveryAt = Date.now();
-          const chunks = window.webpackChunkdiscord_app;
-          if (!chunks || typeof chunks.push !== 'function') return null;
-          let req = null;
-          const entry = [['bnetswitch-voice-' + Date.now()], {}, (r) => { req = r; }];
-          chunks.push(entry);
-          if (chunks[chunks.length - 1] === entry) chunks.pop();
+          if (!webpackRequire) {
+            const chunks = window.webpackChunkdiscord_app;
+            if (!chunks || typeof chunks.push !== 'function') return null;
+            // webpack only runs the callback for an unseen chunk id and
+            // records every id forever, so probe once and keep the require.
+            const entry = [['bnetswitch-voice-' + Date.now()], {}, (r) => { webpackRequire = r; }];
+            chunks.push(entry);
+            if (chunks[chunks.length - 1] === entry) chunks.pop();
+          }
+          const req = webpackRequire;
           if (!req || !req.c) return null;
           const stores = voiceStores || {};
           for (const module of Object.values(req.c)) {
@@ -2014,6 +2087,7 @@
   // Buffer per-WS frames so we can retry with a different format if the
   // first attempt fails. Limit to a small replay buffer to bound memory.
   const replay_buffers = new Map(); // wsId -> Uint8Array[]
+  let currentWsId = null; // newest gateway socket the page tap reported
 
   async function feedBinaryFrame(wsId, ab) {
     const u8 = new Uint8Array(ab);
@@ -2026,17 +2100,25 @@
         .map(b => b.toString(16).padStart(2, "0")).join(" ");
     }
 
+    // Late frames from a socket Discord already replaced would only
+    // resurrect an inflater nobody will ever clean up.
+    if (currentWsId !== null && wsId !== currentWsId) return;
     let state = ensureInflater(wsId);
     if (!state) return;
 
-    // Stash for potential replay on format change.
-    if (!replay_buffers.has(wsId)) replay_buffers.set(wsId, []);
-    const replay = replay_buffers.get(wsId);
-    if (replay.length < 8) replay.push(u8);  // bounded
+    // Stash for potential replay on format change. Only the opening frames
+    // matter: once one decodes, the format is settled and the stash (which
+    // holds READY, often megabytes) is dropped.
+    if (!state.decoded) {
+      if (!replay_buffers.has(wsId)) replay_buffers.set(wsId, []);
+      const replay = replay_buffers.get(wsId);
+      if (replay.length < 8) replay.push(u8);  // bounded
+    }
 
     try {
       await state.writer.write(u8);
     } catch (e) {
+      if (state.retired) return;
       usDebug.inflate_pako_err++;
       usDebug.last_pako_err = "[" + state.format + "] " + e.message;
 
@@ -2060,7 +2142,7 @@
       inflaters.set(wsId, newState);
       usDebug.inflater_count = inflaters.size;
       // Replay buffered frames into the new inflater.
-      for (const buf of replay) {
+      for (const buf of replay_buffers.get(wsId) || []) {
         try { await newState.writer.write(buf); }
         catch (e2) {
           warn("replay also failed:", e2.message);
@@ -2084,6 +2166,10 @@
         try {
           const payload = JSON.parse(objText);
           usDebug.inflate_json_ok++;
+          if (!state.decoded) {
+            state.decoded = true;
+            replay_buffers.delete(wsId);
+          }
           handleGatewayMessage(payload);
         } catch (e) {
           warn("inflated JSON parse failed:", e.message, objText.slice(0, 100));
@@ -2109,8 +2195,16 @@
       usDebug.bridge_bin_received++;
       if (data.event === "open") {
         log("gateway WS open (compressed):", data.wsId, data.url);
-        inflaters.delete(data.wsId);
-        replay_buffers.delete(data.wsId);
+        // Discord runs one gateway socket at a time, and the page tap never
+        // reports closes. Retire every earlier inflater here: each kept its
+        // zlib window, a pending read and up to 8 replay frames forever.
+        currentWsId = data.wsId;
+        for (const state of inflaters.values()) {
+          state.retired = true;
+          state.writer.abort().catch(() => {});
+        }
+        inflaters.clear();
+        replay_buffers.clear();
         usDebug.inflater_count = inflaters.size;
       } else if (data.event === "binary" && data.buffer) {
         try { feedBinaryFrame(data.wsId, data.buffer); }
@@ -2244,6 +2338,9 @@
     const isRestart = !isFirstConnect && boot !== __bnet_last_boot_id;
     __bnet_last_boot_id = boot;
     if (!isFirstConnect && !isRestart) return;
+    // A fresh bnetswitch knows nothing we told the previous one.
+    lastLfgPost.clear();
+    lastVoiceCount.clear();
     log(
       isFirstConnect
         ? "connected to bnetswitch (boot_id=" + boot + "); scheduling backfill"
@@ -2504,7 +2601,7 @@
       if (name) ingestMember({ user: { id }, nick: name }, VOICE_GUILD);
       if (avatarUrl) {
         const key = `${VOICE_GUILD}:${id}`;
-        GW.members.set(key, { ...(GW.members.get(key) || {}), rendered_avatar_url: avatarUrl });
+        cacheIdentity(GW.members, key, { ...(GW.members.get(key) || {}), rendered_avatar_url: avatarUrl });
       }
       if (GW.userVoiceChannel.get(id) !== channelId) handleVoiceStateUpdate({ user_id: id, channel_id: channelId, guild_id: VOICE_GUILD });
     }
@@ -2591,7 +2688,8 @@
     if (ch?.guild_id !== VOICE_GUILD) channelId = null;
     if (channelId) lastVoiceChannel = channelId;
     const speaking = new Set();
-    for (const row of document.querySelectorAll(VOICE_USER_SELECTOR)) {
+    // Substring class selectors over the whole DOM; skip them out of voice.
+    for (const row of channelId ? document.querySelectorAll(VOICE_USER_SELECTOR) : []) {
       if (row.closest("#bnetswitch-voice")) continue;
       if (row.matches('[class*="speaking"]') || row.querySelector('[class*="speaking"]')) {
         const id = extractUserIdFromRow(row);
@@ -2990,11 +3088,14 @@
     if (operation) { event.preventDefault(); requestVoiceModeration(operation); }
   });
   const voiceObserver = new MutationObserver((records) => {
+    // Discord rewrites classes all over the call view many times a second;
+    // test the cheap per-node match before any ancestor walk.
     const triggered = records.some((r) => {
-      if (r.target.closest?.("#bnetswitch-voice")) return false;
-      if (r.type === "attributes") return r.target.matches?.(VOICE_USER_SELECTOR) ?? false;
-      return r.target.closest?.(VOICE_USER_SELECTOR) != null ||
-        [...r.addedNodes].some((n) => n.nodeType === 1 && (n.matches?.(VOICE_USER_SELECTOR) || n.querySelector?.(VOICE_USER_SELECTOR)));
+      const hit = r.type === "attributes"
+        ? r.target.matches?.(VOICE_USER_SELECTOR) ?? false
+        : r.target.closest?.(VOICE_USER_SELECTOR) != null ||
+          [...r.addedNodes].some((n) => n.nodeType === 1 && (n.matches?.(VOICE_USER_SELECTOR) || n.querySelector?.(VOICE_USER_SELECTOR)));
+      return hit && !r.target.closest?.("#bnetswitch-voice");
     });
     if (triggered) scheduleRoster();
   });
