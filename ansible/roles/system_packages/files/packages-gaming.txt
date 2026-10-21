@@ -3,12 +3,16 @@
 # against Arch core/extra/multilib. Dropped: Manjaro/mhwd/grub bits, local LLM
 # stacks (lmstudio, koboldcpp, llama.cpp, sillytavern, pinokio, comfyui pkg —
 # ComfyUI runs as the obelisk podman runtime), extra browsers/terminals/editors,
-# sway leftovers, and non-NVIDIA/Intel GPU drivers.
+# sway leftovers, and non-NVIDIA/Intel GPU drivers. Second pass, checked against
+# shell history and app data: the host CUDA toolkit (the AI runtimes are
+# containers that bring their own), Manjaro-era 32-bit wine libs (wine is pure
+# WoW64 now), Discord/Legcord/Telegram, VLC, imv, gtklock, hyprpaper, blueman,
+# glibc-locales, mitmproxy, buildah, ripgrep-all/tesseract, and orphan libs.
 # Edit by hand to add/remove. install-gaming.sh runs:
 #   pacman -S --needed --noconfirm $(grep -v '^#' packages-gaming.txt)
 7zip
 acpi
-acpid
+alsa-utils
 amd-ucode
 android-tools
 ansible
@@ -19,14 +23,12 @@ base
 base-devel
 bc
 blender
-blueman
 bluetui
 bluez
 bluez-utils
 brightnessctl
 btop
 btrfs-progs
-buildah
 calibre
 cantarell-fonts
 celluloid
@@ -37,11 +39,9 @@ cmake
 cpupower
 cronie
 cryptsetup
-cuda
 device-mapper
 dex
 diffutils
-discord
 dkms
 dmidecode
 dnsmasq
@@ -62,13 +62,13 @@ fzf
 gamemode
 gamescope
 gdb
+geeqie
 ghidra
 ghostty
 gimp
 git
 github-cli
 glad
-glibc-locales
 gnome-epub-thumbnailer
 gnome-keyring
 greetd
@@ -79,27 +79,19 @@ gst-plugin-pipewire
 gst-plugins-bad
 gst-plugins-good
 gst-plugins-ugly
-gtklock
 gvfs
 gvfs-mtp
 hypridle
 hyprland
-hyprpaper
 hyprpicker
-imv
 inetutils
 jq
 kvantum
 less
 lib32-gamemode
-lib32-gtk3
-lib32-libjpeg-turbo
-lib32-libpulse
-lib32-libxcomposite
 lib32-mangohud
 lib32-nvidia-utils
-lib32-ocl-icd
-libbacktrace
+lib32-pipewire-jack
 libpulse
 libva-nvidia-driver
 libxnvctrl
@@ -114,7 +106,6 @@ man-db
 mangohud
 man-pages
 mingw-w64-gcc
-mitmproxy
 mkcert
 mosh
 neovim
@@ -134,11 +125,9 @@ nvidia-utils
 nvm
 nwg-look
 obs-studio
-openjdk21-src
 openssh
 papirus-icon-theme
 pavucontrol
-pcmanfm-qt
 perf
 perl
 pipewire
@@ -149,43 +138,36 @@ playerctl
 podman
 polkit-gnome
 python-certifi
-python-colorthief
 python-pipx
-python-pyqt5
-python-sentry_sdk
 qt5ct
 qt5-wayland
 qt6ct
 qt6-wayland
 ripgrep
-ripgrep-all
 rsync
 slurp
 s-nail
-sof-firmware
-speech-dispatcher
 spirv-headers
 starship
 steam
 strace
 sudo
-sysfsutils
 tailscale
 tea
-telegram-desktop
-tesseract
 texinfo
+thunar
+thunar-archive-plugin
 tree
 tree-sitter-cli
 ttf-firacode-nerd
 ttf-jetbrains-mono-nerd
 ttf-roboto
+tumbler
 udiskie
 unzip
 usbutils
 uv
 uwsm
-vlc
 volk
 vulkan-extra-layers
 vulkan-extra-tools
@@ -209,7 +191,6 @@ wlr-randr
 wlsunset
 wofi
 wpa_supplicant
-wqy-microhei
 wtype
 xdg-desktop-portal-gtk
 xdg-desktop-portal-hyprland
@@ -217,7 +198,6 @@ xdg-terminal-exec
 xdg-user-dirs
 xorg-xwayland
 yazi
-ydotool
 zathura
 zathura-pdf-poppler
 zoxide

@@ -1,15 +1,16 @@
 # packages-aur.txt — AUR/foreign explicit packages on RedBox
 # Rebuilt 2026-10-17 for the Manjaro -> Arch move; every entry checked against the AUR.
 # install-gaming.sh runs: yay -S --needed --noconfirm $(grep -v '^#' packages-aur.txt)
+# No lib32-{mpg123,openal,giflib,libxslt}: Manjaro-era 32-bit wine libs, and
+# Arch's wine is pure WoW64 now so nothing uses them (lib32-mpg123 can't even
+# build next to pipewire-jack: it makedepends on lib32-jack2 by name).
+# No vimiv-qt or qimgv: geeqie (packages-gaming.txt) replaces them; vimiv-qt
+# 0.9.0 doesn't build on current setuptools and upstream is dormant.
+# No legcord-bin: Discord clients dropped.
 1password
 1password-cli
 gf2-git
 gtk-nocsd
-legcord-bin
-lib32-giflib
-lib32-libxslt
-lib32-mpg123
-lib32-openal
 matcha-gtk-theme
 nsight-graphics
 openai-codex-bin
@@ -19,8 +20,6 @@ phinger-cursors
 poweralertd
 pureref
 python312
-qimgv
 rr
 sqlite-vec
 tmux-git
-vimiv-qt
