@@ -13,6 +13,7 @@
   ansible.builtin.stat:
     path: /boot/loader/loader.conf
   register: sdboot_stat
+  become: true  # the ESP is mounted root-only (dmask=0077)
 
 - name: Detect bootloader (GRUB)
   ansible.builtin.stat:
@@ -145,12 +146,13 @@
   become: true
   when: bootloader == 'systemd-boot' and not kernel_cmdline_file.stat.exists
 
+# No backup: true -- the backup name has ':' in it, which FAT (the ESP) rejects.
+# --diff shows the old options line.
 - name: Write cmdline into loader entries (systemd-boot, no UKI)
   ansible.builtin.lineinfile:
     path: "{{ item.path }}"
     regexp: '^options\s'
     line: "options {{ sdboot_cmdline }}"
-    backup: true
   loop: "{{ sdboot_entries.files | default([]) }}"
   become: true
   when: bootloader == 'systemd-boot' and not kernel_cmdline_file.stat.exists
@@ -187,6 +189,16 @@
 # first. systemd runs every executable in /etc/systemd/system-sleep with
 # pre/post around each sleep.
 # ----------------------------------------------------------------------
+# Not created by any package on a fresh Arch install, and copy won't make it
+- name: Ensure /etc/systemd/system-sleep exists
+  ansible.builtin.file:
+    path: /etc/systemd/system-sleep
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  become: true
+
 - name: Install MT7925 suspend hook
   ansible.builtin.copy:
     src: mt7925-ignore.sh
