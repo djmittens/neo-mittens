@@ -33,7 +33,7 @@ poweroff() {
 
 logout() {
   if command -v hyprctl >/dev/null 2>&1; then
-    hyprctl dispatch exit 0
+    hyprctl dispatch 'hl.dsp.exit()'
   else
     loginctl terminate-user "$USER"
   fi

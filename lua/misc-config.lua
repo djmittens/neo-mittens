@@ -494,7 +494,8 @@ local function nvim_nav(dir)
 end
 
 local function hypr_nav(dir)
-  vim.fn.system("hyprctl dispatch movefocus " .. dir_map[dir]['hypr'])
+  -- Hyprland's Lua config: `hyprctl dispatch` takes a Lua dispatcher
+  vim.fn.system({ "hyprctl", "dispatch", ('hl.dsp.focus({ direction = "%s" })'):format(dir_map[dir]['hypr']) })
 end
 
 local function tmux_nav(dir)

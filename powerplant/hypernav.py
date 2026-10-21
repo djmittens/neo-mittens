@@ -36,6 +36,10 @@ tmux_border = dir_map[dir_key]['tmux'][1]
 def run(cmd):
     return subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout.strip()
 
+# Move Hyprland focus. With the Lua config, `hyprctl dispatch` takes a Lua dispatcher.
+def hypr_focus(direction):
+    subprocess.run(["hyprctl", "dispatch", f'hl.dsp.focus({{ direction = "{direction}" }})'])
+
 # Get active window info from hyprctl
 try:
     active = json.loads(run(["hyprctl", "activewindow", "-j"]))
@@ -43,7 +47,7 @@ try:
     pid = active.get("pid", 0)
 except Exception:
     log("Failed to get Hyprland active window")
-    subprocess.run(["hyprctl", "dispatch", "movefocus", hypr_dir])
+    hypr_focus(hypr_dir)
     sys.exit(0)
 
 # Terminal window classes that support tmux/nvim navigation
@@ -67,7 +71,7 @@ TERMINAL_CLASSES = [
 
 if win_class not in TERMINAL_CLASSES:
     log(f"Window class is not a known terminal: {win_class}")
-    subprocess.run(["hyprctl", "dispatch", "movefocus", hypr_dir])
+    hypr_focus(hypr_dir)
     sys.exit(0)
 
 # Walk process tree to find tmux and nvim
@@ -136,4 +140,4 @@ if in_tmux:
 
 # Fallback to Hyprland
 log(f"Fallback to Hyprland movefocus {hypr_dir}")
-subprocess.run(["hyprctl", "dispatch", "movefocus", hypr_dir])
+hypr_focus(hypr_dir)
