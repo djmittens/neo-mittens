@@ -26,7 +26,7 @@ die() {
   exit 1
 }
 
-for dep in pactl jq; do
+for dep in pactl jq amixer; do
   have "$dep" || die "$dep not found"
 done
 
@@ -52,31 +52,46 @@ FAVORITES=(
   "eld:LG TV|TV (HDMI)"
 )
 
-# Prints the sink whose ports carry the ELD monitor name starting with $1.
+# Prints the monitor name from the ELD of ALSA PCM device $2 on card $1.
 #
-# PipeWire reads the display's ELD and uses its monitor name as the port alias
-# ("LG TV SSCR2:playback_AUX0"), which is the only place the physical display
-# is identifiable once the card is in pro-audio (the node description stays a
-# generic "... Pro 3"). Fails if pw-dump is missing or nothing matches.
-resolve_eld() {
-  local pat="$1" name
-  have pw-dump || return 1
-  name="$(pw-dump 2>/dev/null | jq -r --arg pat "$pat" '
-    . as $all
-    | ($all
-       | map(select(.type == "PipeWire:Interface:Port")
-             | select((.info.props["port.alias"] // "")
-                      | test("^" + $pat + "[^:]*:playback_"; "i"))
-             | .info.props["node.id"])
-       | unique) as $ids
-    | $all[]
-    | select(.type == "PipeWire:Interface:Node")
-    | select(.info.props["media.class"] == "Audio/Sink")
-    | select([.id] | inside($ids))
-    | .info.props["node.name"]
-  ' 2>/dev/null | head -n1)"
+# The HDA driver publishes each HDMI/DP PCM's ELD (the display's EDID audio
+# block) as a per-device "ELD" byte control. The monitor name is MNL bytes
+# (byte 4, low 5 bits) starting at offset 20. Fails if the ELD is empty:
+# nothing connected, or the display hasn't brought its link up.
+eld_monitor_name() {
+  local -a b
+  local i mnl ch name=''
+  IFS=, read -ra b < <(amixer -c "$1" cget iface=PCM,name=ELD,device="$2" 2>/dev/null |
+    sed -n 's/^ *: values=//p') || return 1
+  [ "${#b[@]}" -gt 20 ] || return 1
+  mnl=$((b[4] & 0x1f))
+  for ((i = 20; i < 20 + mnl && i < ${#b[@]}; i++)); do
+    printf -v ch '%b' "\\x${b[i]#0x}"
+    name+="$ch"
+  done
   [ -n "$name" ] || return 1
   printf '%s' "$name"
+}
+
+# Prints the sink whose ALSA PCM carries an ELD monitor name starting with $1
+# (case-insensitive). Fails if nothing matches.
+#
+# The ELD is read from ALSA on every call rather than from PipeWire, which
+# only samples it when it creates the pro-audio nodes. At boot PipeWire starts
+# before Hyprland has brought the TV's link up, so the nodes come up with a
+# generic "HDMI N" nick and are never renamed once the ELD appears.
+resolve_eld() {
+  local pat="${1,,}" name path mon
+  while IFS=$'\t' read -r name path; do
+    [[ "$path" =~ ^hw:([^,]+),([0-9]+)$ ]] || continue
+    mon="$(eld_monitor_name "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}")" || continue
+    if [[ "${mon,,}" == "$pat"* ]]; then
+      printf '%s' "$name"
+      return 0
+    fi
+  done < <(pactl -f json list sinks |
+    jq -r '.[] | "\(.name)\t\(.properties["api.alsa.path"] // "")"')
+  return 1
 }
 
 # FAVORITES with every matcher resolved to a concrete sink name. Entries that
@@ -217,6 +232,13 @@ toggle() {
   for i in "${!names[@]}"; do
     if [ "${names[$i]}" = "$current" ]; then idx=$i; break; fi
   done
+
+  # Nothing to flip to: say so instead of re-announcing the current output,
+  # which reads as a toggle that silently did nothing.
+  if [ "$count" -eq 1 ] && [ "$idx" -eq 0 ]; then
+    notify "Audio output" "Only ${labels[0]} is available"
+    exit 0
+  fi
 
   local next=$(((idx + 1) % count))
   set_sink "${names[$next]}" "${labels[$next]}"
