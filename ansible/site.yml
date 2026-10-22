@@ -43,6 +43,8 @@
       tags: [gamewatcher, user]
     - role: bnetswitch
       tags: [bnetswitch, user]
+    - role: obelisk_node
+      tags: [obelisk, user]
 
   post_tasks:
     - name: Final summary

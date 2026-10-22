@@ -1,0 +1,12 @@
+---
+# obelisk_node role
+# Lets the obelisk fleet use this desktop as a node. warden-agent declares
+# the `containers` capability only when the rootless podman API socket
+# answers (services/warden-agent/capabilities.go), so enable it. Masons'
+# work on the box is held off while a game runs by gamewatcher's fleet hold.
+- name: Enable + start the rootless podman API socket
+  ansible.builtin.systemd:
+    name: podman.socket
+    enabled: true
+    state: started
+    scope: user

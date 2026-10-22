@@ -5,6 +5,9 @@
 # patterns. When found, applies:
 #   1. gamemoded RegisterGame via dbus  (-> governor flip, ioprio, pinning)
 #   2. taskset -p to CCD0                (-> avoid cross-CCD cache misses)
+# and, while any game runs, holds this node in the obelisk fleet (foreman's
+# GPU yield, the same hold as the Fleet page's "Game on" button) so renders,
+# chat models and mason work stay off the box until the last game exits.
 #
 # Why polling instead of netlink CN_PROC: needs root + libnl, ~50x more
 # code, and we only care about long-running game processes anyway. A 2s
@@ -23,9 +26,18 @@ set -u
 CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/gamewatcher/games.conf"
 POLL_INTERVAL=2
 
+# Fleet hold. Empty FLEET_URL disables it. The hold lasts FLEET_HOLD_MIN
+# (foreman caps it at 480) and is extended before it runs out, so a long
+# session stays covered; it is released when the last game exits.
+FLEET_URL="${GAMEWATCHER_FLEET_URL-https://obelisk.taild0c0cc.ts.net/warden/api/fleet/gpu}"
+FLEET_NODE="${GAMEWATCHER_FLEET_NODE:-$(hostname | tr '[:upper:]' '[:lower:]')}"
+FLEET_HOLD_MIN=240
+FLEET_HELD=0
+FLEET_HELD_AT=0
+
 # Tracked PIDs we've already activated -- avoid reactivating on every
 # poll. Cleared automatically when a tracked PID exits.
-declare -A TRACKED
+declare -A TRACKED=()
 
 # ============================================================================
 # Detect higher-binned CCD on AMD chiplet CPUs (same logic as gamelaunch).
@@ -134,6 +146,37 @@ activate_pid() {
 }
 
 # ============================================================================
+# Fleet hold: POST yield/extend/resume to warden. Best effort -- a failure
+# is logged and retried on a later poll, never fatal; the game matters more.
+# ============================================================================
+fleet() {
+    local verb="$1" query="node=${FLEET_NODE}"
+    [[ "$verb" != "resume" ]] && query+="&minutes=${FLEET_HOLD_MIN}"
+    local out
+    if out=$(curl -fsS -m 10 -X POST "${FLEET_URL}/${verb}?${query}" 2>&1); then
+        echo "  [fleet] ${verb} ${FLEET_NODE}: $(tr -d '\n' <<< "$out" | head -c 200)"
+        return 0
+    fi
+    echo "  [warn] fleet ${verb} ${FLEET_NODE} failed: $(tr -d '\n' <<< "$out" | head -c 200)"
+    return 1
+}
+
+sync_fleet_hold() {
+    [[ -z "$FLEET_URL" ]] && return
+    local now
+    now=$(date +%s)
+    if (( ${#TRACKED[@]} > 0 )); then
+        if (( FLEET_HELD == 0 )); then
+            fleet yield && FLEET_HELD=1 && FLEET_HELD_AT=$now
+        elif (( now - FLEET_HELD_AT > (FLEET_HOLD_MIN - 30) * 60 )); then
+            fleet extend && FLEET_HELD_AT=$now
+        fi
+    elif (( FLEET_HELD == 1 )); then
+        fleet resume && FLEET_HELD=0
+    fi
+}
+
+# ============================================================================
 # One poll iteration: find matching PIDs, activate new ones, prune dead ones.
 # ============================================================================
 poll_once() {
@@ -164,6 +207,8 @@ poll_once() {
             echo "[exit] pid=$pid no longer tracked"
         fi
     done
+
+    sync_fleet_hold
 }
 
 # ============================================================================
@@ -176,7 +221,7 @@ trap 'echo "[shutdown] gamewatcher stopping"; exit 0' SIGINT SIGTERM
 # SIGHUP -> reload config
 trap 'echo "[reload] re-reading $CONFIG_FILE"; load_patterns' SIGHUP
 
-echo "[startup] poll_interval=${POLL_INTERVAL}s pid=$$ uid=$UID"
+echo "[startup] poll_interval=${POLL_INTERVAL}s pid=$$ uid=$UID fleet_node=${FLEET_NODE:-off}"
 
 while true; do
     poll_once
