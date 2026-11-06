@@ -35,6 +35,11 @@ FLEET_HOLD_MIN=240
 FLEET_HELD=0
 FLEET_HELD_AT=0
 
+# A Local Studio session pauses the same node with its own keeper and
+# resumes it on `./studio down`. The node has one hold, so resuming here
+# would hand the box back to the fleet under the running session.
+STUDIO_GPU="${XDG_RUNTIME_DIR:-/run/user/$UID}/local-studio/gpu.json"
+
 # Tracked PIDs we've already activated -- avoid reactivating on every
 # poll. Cleared automatically when a tracked PID exits.
 declare -A TRACKED=()
@@ -172,7 +177,12 @@ sync_fleet_hold() {
             fleet extend && FLEET_HELD_AT=$now
         fi
     elif (( FLEET_HELD == 1 )); then
-        fleet resume && FLEET_HELD=0
+        if grep -qs '"hold": *"paused"' "$STUDIO_GPU"; then
+            echo "  [fleet] ${FLEET_NODE} stays paused: a Local Studio session holds it"
+            FLEET_HELD=0
+        else
+            fleet resume && FLEET_HELD=0
+        fi
     fi
 }
 
