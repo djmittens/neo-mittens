@@ -1,0 +1,26 @@
+[package]
+name = "delos-shell"
+version = "0.1.0"
+edition = "2021"
+description = "The Delos desktop shell: the Super+R board with its telemetry wings, drawn by the GPU"
+
+[[bin]]
+name = "delos-board"
+path = "src/main.rs"
+
+[dependencies]
+# GTK 4.14 is where GSK gained paths; the wings are drawn with them.
+gtk = { package = "gtk4", version = "0.11", features = ["v4_14"] }
+gtk4-layer-shell = "0.8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Sync HTTP for the fleet's endpoints, with rustls as in bnetswitch.
+ureq = { version = "2", default-features = false, features = ["json", "tls"] }
+libc = "0.2"
+# GIO's desktop entries (their files, keywords and actions) live in its Unix half.
+gio-unix = "0.22"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
