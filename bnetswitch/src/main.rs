@@ -2,6 +2,7 @@ mod accounts;
 mod agent;
 mod config;
 mod cpu_topology;
+mod instance;
 mod lfg;
 mod voice;
 mod voice_ui;
@@ -1255,20 +1256,35 @@ impl App {
     /// renames us in each guild via Discord's REST API (falling back to a
     /// DOM walk of the per-server profile modal).
     ///
-    /// No-op when:
-    ///   - LFG bridge isn't running (lfg_state None)
-    ///   - No guilds configured for nickname sync
-    ///   - Account has no BattleTag (we fall back to the email's local
-    ///     part; Discord nicknames are 1-32 chars so we truncate)
+    /// No-op when no guilds are configured for nickname sync. If the
+    /// account has no BattleTag we fall back to the email's local part
+    /// (Discord nicknames are 1-32 chars, so we truncate).
+    ///
+    /// When sync IS configured but this instance has no LFG bridge, we say
+    /// so in the status bar instead of returning silently. The bind failure
+    /// is non-fatal and its "LFG bridge unavailable" startup message is
+    /// overwritten by the next status update, so without this Enter would
+    /// switch accounts and quietly never rename you in Discord. (A second
+    /// TUI used to cause this; instance.rs now refuses to start one. The
+    /// remaining cause is `bnetswitch lfg-server` or another process on the
+    /// port.)
     fn sync_discord_nickname_for(&mut self, email: &str) {
-        let state = match &self.lfg_state {
-            Some(s) => s.clone(),
-            None => return,
-        };
         let guilds = self.app_config.discord_nickname_sync_guilds.clone();
         if guilds.is_empty() {
             return;
         }
+        let state = match &self.lfg_state {
+            Some(s) => s.clone(),
+            None => {
+                self.status = format!(
+                    "{} | Discord nickname NOT synced: no LFG bridge in this instance \
+                     (couldn't bind :{}; is `bnetswitch lfg-server` running?)",
+                    self.status,
+                    lfg::LFG_PORT
+                );
+                return;
+            }
+        };
 
         // Resolve the nickname to push: BattleTag preferred, fallback to
         // email local part. Discord caps nicknames at 32 chars; we truncate.
@@ -2017,6 +2033,26 @@ fn run_lfg_backtest(path: &str, verbose: bool) -> Result<()> {
     Ok(())
 }
 
+/// Another TUI holds the single-instance lock. Inside tmux, jump to the
+/// pane it's running in; otherwise say where it is. Never returns.
+fn already_running(pid: Option<u32>) -> ! {
+    let pane = pid.and_then(instance::tmux_pane_of);
+    if let Some(p) = &pane {
+        if std::env::var_os("TMUX").is_some() && instance::jump_to(p) {
+            eprintln!("bnetswitch is already running; switched you to it (tmux {}).", p.label);
+            std::process::exit(0);
+        }
+    }
+    let whereabouts = match (pid, &pane) {
+        (Some(pid), Some(p)) => format!(" (pid {pid}, tmux {})", p.label),
+        (Some(pid), None) => format!(" (pid {pid})"),
+        (None, _) => String::new(),
+    };
+    eprintln!("bnetswitch is already running{whereabouts}.");
+    eprintln!("Only one copy can run at a time. Use that one, or quit it first.");
+    std::process::exit(1);
+}
+
 fn main() -> Result<()> {
     // Argument dispatch. Keep it simple - one optional subcommand.
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -2064,6 +2100,20 @@ fn main() -> Result<()> {
         }
         _ => {} // fall through to TUI mode
     }
+
+    // Single-instance guard (TUI only; see instance.rs). Taken before
+    // anything below can save config.toml or touch Battle.net. Held until
+    // main() returns. If the lock can't be taken at all (no runtime dir,
+    // odd filesystem) we carry on unguarded rather than refuse to start.
+    let _instance_lock = match instance::lock_path().map(|p| instance::try_acquire(&p)) {
+        Some(Ok(instance::Acquire::Acquired(lock))) => Some(lock),
+        Some(Ok(instance::Acquire::HeldBy(pid))) => already_running(pid),
+        Some(Err(e)) => {
+            eprintln!("warning: couldn't take the single-instance lock ({e}); continuing anyway");
+            None
+        }
+        None => None,
+    };
 
     // Load our app config
     let mut app_config = AppConfig::load()?;
@@ -2191,8 +2241,9 @@ fn main() -> Result<()> {
     // for the rest of main()'s scope so the listener thread keeps
     // running until the TUI exits.
     //
-    // Failure to bind is non-fatal: maybe another bnetswitch instance
-    // is already running. The TUI continues without LFG features.
+    // Failure to bind is non-fatal: most likely `bnetswitch lfg-server` is
+    // already serving the port (a second TUI can't get this far; see
+    // instance.rs). The TUI continues without LFG features.
     // ====================================================================
     let lfg_server = match lfg::LfgServer::start() {
         Ok(s) => {
