@@ -1,0 +1,31 @@
+/* Delos: the desktop's palette.
+
+   A copy of the Delos design system's palette (the delos repository:
+   tokens/palette.css is its home, DESIGN.md section 2 says what each colour
+   is for): near-black glass, 1 px aqua line art, red only for what has gone
+   wrong.
+
+   waybar imports this file and volume-osd reads it. wofi/style.css,
+   mako/config and hypr/hyprland.lua cannot import it, so they carry copies
+   of these values: change a colour here and there. */
+
+@define-color dl_void       #030709; /* the Mesa's dark */
+@define-color dl_glass      #0d1b20; /* tablet glass; panels are this at 88% */
+@define-color dl_line_dim   #1f4a4c; /* strokes of what is not live */
+@define-color dl_aqua       #52ddd3; /* line art, the selected thing */
+@define-color dl_aqua_hi    #a8fff4; /* highlights, the corner ticks */
+@define-color dl_flash      #effffc; /* the white a thing shows before it resolves */
+@define-color dl_on_aqua    #021214; /* text on an aqua fill */
+
+@define-color dl_text       #d2ece8;
+@define-color dl_text_dim   #86aeaa;
+@define-color dl_text_faint #4f7471;
+
+/* Status: these mean the same thing wherever they appear. */
+@define-color dl_ok         #93e46a;
+@define-color dl_warn       #f4b740;
+@define-color dl_fail       #ff3d3a;
+@define-color dl_idle       #5d7f7e;
+@define-color dl_busy       #7fa8ff;
+
+@define-color dl_copper     #c98a72; /* the sector map's contour lines */

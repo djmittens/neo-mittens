@@ -182,6 +182,14 @@ path_append(home .. "/src/neo-mittens/powerplant")
 ---- LOOK AND FEEL ----
 -----------------------
 
+-- Delos: the desktop's theme (delos/palette.css). Lua cannot import that
+-- stylesheet, so these are copies of its colours.
+local delos = {
+    aqua     = "52ddd3", -- line art, what is live
+    aqua_hi  = "a8fff4", -- highlights
+    line_dim = "1f4a4c", -- strokes of what is not live
+}
+
 hl.config({
     general = {
         gaps_in     = 0,
@@ -189,8 +197,9 @@ hl.config({
         border_size = 1,
 
         col = {
-            active_border   = { colors = { "rgba(33ccffee)", "rgba(00ff99ee)" }, angle = 45 },
-            inactive_border = "rgba(595959aa)",
+            -- A line is at full strength only where something is live.
+            active_border   = { colors = { "rgba(" .. delos.aqua_hi .. "ff)", "rgba(" .. delos.aqua .. "ff)" }, angle = 45 },
+            inactive_border = "rgba(" .. delos.line_dim .. "ff)",
         },
 
         -- Set to true enable resizing windows by clicking and dragging on borders and gaps
@@ -203,18 +212,20 @@ hl.config({
     },
 
     decoration = {
-        rounding       = 10,
+        rounding       = 2,
         rounding_power = 2,
 
         -- Change transparency of focused and unfocused windows
         active_opacity   = 1.0,
         inactive_opacity = 1.0,
 
+        -- The focused window glows; the others cast nothing.
         shadow = {
-            enabled      = true,
-            range        = 4,
-            render_power = 3,
-            color        = "rgba(1a1a1aee)",
+            enabled        = true,
+            range          = 12,
+            render_power   = 2,
+            color          = "rgba(" .. delos.aqua .. "55)",
+            color_inactive = "rgba(00000000)",
         },
 
         -- Lighter blur than default frosted-glass: just enough to soften
@@ -258,25 +269,40 @@ hl.config({
     },
 })
 
-hl.curve("easeOutQuint",   { type = "bezier", points = { { 0.23, 1 },    { 0.32, 1 }   } })
-hl.curve("easeInOutCubic", { type = "bezier", points = { { 0.65, 0.05 }, { 0.36, 1 }   } })
-hl.curve("linear",         { type = "bezier", points = { { 0, 0 },       { 1, 1 }      } })
-hl.curve("almostLinear",   { type = "bezier", points = { { 0.5, 0.5 },   { 0.75, 1.0 } } })
-hl.curve("quick",          { type = "bezier", points = { { 0.15, 0 },    { 0.1, 1 }    } })
+-- Delos motion (the delos repository: DESIGN.md, section 7; measured from
+-- the show's own footage). There nothing scales up out of nowhere and no panel
+-- fades in: a thing is built in two dimensions, in the order of what matters
+-- in it, and it leaves faster than it came.
+-- The compositor's own window styles cannot do that: popin and gnomed both
+-- stretch the window's picture (a zoom), and slide flies it in from a screen
+-- edge. So they are off, and a window simply appears and goes at once. The
+-- construction is a plugin, hypr/plugins/delos-construct: with it loaded
+-- (`hyprctl plugin load <path>/delos-construct.so`) a window's top strip
+-- stands first and the rest unrolls from under it, by clipping, nothing
+-- scaled. It is not loaded from here: a plugin has to be rebuilt for every
+-- Hyprland update, and one loaded at login could keep the session from
+-- starting. The notifications slide in from their screen edge; and what the
+-- compositor calls a fade is a cut here: the two "cut" curves jump at one end.
+-- Speeds are in DECISECONDS: 1.2 = 120 ms.
+hl.curve("settle", { type = "bezier", points = { { 0.2, 0.8 }, { 0.3, 1 } } }) -- fast out of the gate, a short settle
+hl.curve("cutIn",  { type = "bezier", points = { { 0, 1 },     { 0, 1 } } })   -- there from the first frame
+hl.curve("cutOut", { type = "bezier", points = { { 1, 0 },     { 1, 0 } } })   -- there until the last frame
+hl.curve("linear", { type = "bezier", points = { { 0, 0 },     { 1, 1 } } })
+hl.curve("quick",  { type = "bezier", points = { { 0.15, 0 },  { 0.1, 1 } } })
 
-hl.animation({ leaf = "global",        enabled = true, speed = 10,   bezier = "default" })
-hl.animation({ leaf = "border",        enabled = true, speed = 5.39, bezier = "easeOutQuint" })
-hl.animation({ leaf = "windows",       enabled = true, speed = 4.79, bezier = "easeOutQuint" })
-hl.animation({ leaf = "windowsIn",     enabled = true, speed = 4.1,  bezier = "easeOutQuint", style = "popin 87%" })
-hl.animation({ leaf = "windowsOut",    enabled = true, speed = 1.49, bezier = "linear",       style = "popin 87%" })
-hl.animation({ leaf = "fadeIn",        enabled = true, speed = 1.73, bezier = "almostLinear" })
-hl.animation({ leaf = "fadeOut",       enabled = true, speed = 1.46, bezier = "almostLinear" })
-hl.animation({ leaf = "fade",          enabled = true, speed = 3.03, bezier = "quick" })
-hl.animation({ leaf = "layers",        enabled = true, speed = 3.81, bezier = "easeOutQuint" })
-hl.animation({ leaf = "layersIn",      enabled = true, speed = 4,    bezier = "easeOutQuint", style = "fade" })
-hl.animation({ leaf = "layersOut",     enabled = true, speed = 1.5,  bezier = "linear",       style = "fade" })
-hl.animation({ leaf = "fadeLayersIn",  enabled = true, speed = 1.79, bezier = "almostLinear" })
-hl.animation({ leaf = "fadeLayersOut", enabled = true, speed = 1.39, bezier = "almostLinear" })
+hl.animation({ leaf = "global",        enabled = true, speed = 10,  bezier = "default" })
+hl.animation({ leaf = "border",        enabled = true, speed = 1.2, bezier = "settle" })
+hl.animation({ leaf = "windows",       enabled = true, speed = 1.4, bezier = "settle" })  -- moving and resizing
+hl.animation({ leaf = "windowsIn",     enabled = false })
+hl.animation({ leaf = "windowsOut",    enabled = false })
+hl.animation({ leaf = "fadeIn",        enabled = false })
+hl.animation({ leaf = "fadeOut",       enabled = false })
+hl.animation({ leaf = "fade",          enabled = true, speed = 1.2, bezier = "settle" })
+hl.animation({ leaf = "layers",        enabled = true, speed = 1.4, bezier = "settle" })
+hl.animation({ leaf = "layersIn",      enabled = true, speed = 1.4, bezier = "settle", style = "slide" })
+hl.animation({ leaf = "layersOut",     enabled = true, speed = 0.9, bezier = "linear", style = "slide" })
+hl.animation({ leaf = "fadeLayersIn",  enabled = true, speed = 1.4, bezier = "cutIn" })
+hl.animation({ leaf = "fadeLayersOut", enabled = true, speed = 0.9, bezier = "cutOut" })
 -- Workspace switches are the mid-game "peek at Discord" path, so these are
 -- tuned for snappiness over polish. Speeds are in DECISECONDS: 0.6 = 60ms.
 -- Set enabled = false on any of these to disable the animation entirely.
@@ -312,8 +338,8 @@ hl.workspace_rule({ workspace = "special:scratch", gaps_out = gaps(60, 1940), ga
 hl.workspace_rule({ workspace = "special:games", gaps_out = gaps(0, 1320), gaps_in = 12 })
 
 -- --- Aesthetic rules for scratch arena windows ---
-hl.window_rule({ match = { workspace = "special:scratch" }, rounding = 12, border_size = 2 })
-hl.window_rule({ match = { workspace = "special:games" },   rounding = 8,  border_size = 2 })
+hl.window_rule({ match = { workspace = "special:scratch" }, border_size = 2 })
+hl.window_rule({ match = { workspace = "special:games" },   border_size = 2 })
 
 -- --- Auto-route game projects to games arena ---
 -- Agent-launched games: match by title or class pattern
@@ -333,6 +359,12 @@ hl.window_rule({ match = { class = "^(blender)$", float = true }, min_size = { 1
 -- Disable animation for slurp's selection layer; removes the black border
 -- seen around screenshots. grimblast also adds this on each run.
 hl.layer_rule({ match = { namespace = "^selection$" }, no_anim = true })
+
+-- Delos glass: the bar, the launcher and the notifications are translucent
+-- panels, frosted here. ignore_alpha keeps the blur off their cut corners.
+for _, namespace in ipairs({ "waybar", "wofi", "notifications" }) do
+    hl.layer_rule({ match = { namespace = "^" .. namespace .. "$" }, blur = true, ignore_alpha = 0.5 })
+end
 
 hl.config({
     dwindle = {

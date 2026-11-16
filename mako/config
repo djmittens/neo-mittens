@@ -1,0 +1,41 @@
+# Delos (delos/palette.css): a notification as a callout card. mako cannot
+# import the palette, so the colours here are copies of it.
+
+font=Saira 12
+width=400
+height=180
+margin=6
+padding=12,16
+icons=1
+max-icon-size=40
+icon-border-radius=0
+markup=1
+
+# glass at 90%, a 1 px aqua line, square corners
+background-color=#0d1b20e6
+text-color=#d2ece8
+border-size=1
+border-radius=0
+border-color=#52ddd3a0
+progress-color=over #52ddd340
+
+# "■ APP" as the label, then the summary at full strength, then the body
+format=<span font_stretch="semiexpanded" text_transform="uppercase" weight="600" size="small" letter_spacing="1700" foreground="#86aeaa"><span foreground="#52ddd3">■</span>  %a</span>\n<span weight="600" foreground="#a8fff4">%s</span>\n%b
+
+# mako ships with default-timeout=0, which keeps every notification on
+# screen until it is clicked. Times are in milliseconds.
+default-timeout=8000
+
+[urgency=low]
+default-timeout=4000
+border-color=#1f4a4c
+text-color=#86aeaa
+format=<span font_stretch="semiexpanded" text_transform="uppercase" weight="600" size="small" letter_spacing="1700" foreground="#4f7471">■  %a</span>\n<span weight="600" foreground="#d2ece8">%s</span>\n%b
+
+# Critical ones are meant to be seen: red, and they stay until dismissed.
+[urgency=critical]
+default-timeout=0
+background-color=#1a0b0de6
+text-color=#ffd9d6
+border-color=#ff3d3a
+format=<span font_stretch="semiexpanded" text_transform="uppercase" weight="600" size="small" letter_spacing="1700" foreground="#ff3d3a">▲  %a</span>\n<span weight="600" foreground="#ffd9d6">%s</span>\n%b

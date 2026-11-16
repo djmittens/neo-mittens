@@ -591,6 +591,18 @@ fi
 # 9) Link Waybar config (if present in repo)
 link_symlink "$SCRIPT_DIR/waybar" "$HOME/.config/waybar"
 
+# 9b) Link mako (notification daemon) config
+link_symlink "$SCRIPT_DIR/mako" "$HOME/.config/mako"
+
+# 9c) Delos theme: the palette that waybar's stylesheet imports, and the two
+# fonts every themed surface uses (Saira, Share Tech Mono)
+link_symlink "$SCRIPT_DIR/delos" "$HOME/.config/delos"
+ensure_dir "$HOME/.local/share/fonts"
+link_symlink "$SCRIPT_DIR/delos/fonts" "$HOME/.local/share/fonts/delos"
+if command -v fc-cache >/dev/null 2>&1; then
+  fc-cache -f "$HOME/.local/share/fonts" >/dev/null 2>&1 || true
+fi
+
 # 10) Link tmux configs (if present in repo)
 link_symlink "$SCRIPT_DIR/tmux/config" "$HOME/.config/tmux"
 link_symlink "$SCRIPT_DIR/tmux/tmux.conf" "$HOME/.tmux.conf"

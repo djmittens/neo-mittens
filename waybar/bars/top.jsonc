@@ -361,7 +361,7 @@
     },
     "format": "{icon}",
     "format-charging": "<b>{icon} </b>",
-    "format-full": "<span color='#82A55F'><b>{icon}</b></span>",
+    "format-full": "<span color='#93e46a'><b>{icon}</b></span>",
     "format-icons": [
       "󰁻",
       "󰁼",
@@ -382,7 +382,7 @@
       "on-scroll": 1,
       "on-click-right": "mode",
       "format": {
-        "today": "<span color='#a6e3a1'><b><u>{}</u></b></span>"
+        "today": "<span color='#a8fff4'><b><u>{}</u></b></span>"
       }
     }
   },
@@ -392,9 +392,9 @@
     "tooltip": true,
     "format-icons": {
       "default": "",
-      "performance": "<span color='#B37F34'><small></small></span>",
+      "performance": "<span color='#f4b740'><small></small></span>",
       "balanced": "<span><small> </small></span>",
-      "power-saver": "<span color='#a6e3a1'><small></small></span>"
+      "power-saver": "<span color='#93e46a'><small></small></span>"
     }
   },
   "custom/hyprshade": {

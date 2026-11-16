@@ -1,78 +1,154 @@
-/* Catppuccin Mocha for wofi */
-@define-color rosewater  #f5e0dc;
-@define-color flamingo   #f2cdcd;
-@define-color pink       #f5c2e7;
-@define-color mauve      #cba6f7;
-@define-color red        #f38ba8;
-@define-color maroon     #eba0ac;
-@define-color peach      #fab387;
-@define-color yellow     #f9e2af;
-@define-color green      #a6e3a1;
-@define-color teal       #94e2d5;
-@define-color sky        #89dceb;
-@define-color sapphire   #74c7ec;
-@define-color blue       #89b4fa;
-@define-color lavender   #b4befe;
-@define-color text       #cdd6f4;
-@define-color subtext1   #bac2de;
-@define-color subtext0   #a6adc8;
-@define-color overlay2   #9399b2;
-@define-color overlay1   #7f849c;
-@define-color overlay0   #6c7086;
-@define-color surface2   #585b70;
-@define-color surface1   #45475a;
-@define-color surface0   #313244;
-@define-color base       #1e1e2e;
-@define-color mantle     #181825;
-@define-color crust      #11111b;
+/* Delos (delos/palette.css): the launcher as a tablet pop-up.
 
+   Used by every wofi menu: apps, clipboard, emoji, calculator, audio output.
+   Rows are the prototype's rows (a hairline box with a strong left edge);
+   the selected one is the only thing at full strength. */
+
+/* A copy of delos/palette.css: wofi reads this file as text, so an @import
+   here would resolve against whatever directory wofi was started from. */
+@define-color dl_void       #030709; /* the Mesa's dark */
+@define-color dl_glass      #0d1b20; /* tablet glass; panels are this at 88% */
+@define-color dl_line_dim   #1f4a4c; /* strokes of what is not live */
+@define-color dl_aqua       #52ddd3; /* line art, the selected thing */
+@define-color dl_aqua_hi    #a8fff4; /* highlights, the corner ticks */
+@define-color dl_flash      #effffc; /* the white a thing shows before it resolves */
+@define-color dl_on_aqua    #021214; /* text on an aqua fill */
+@define-color dl_text       #d2ece8;
+@define-color dl_text_dim   #86aeaa;
+@define-color dl_text_faint #4f7471;
+/* Status: these mean the same thing wherever they appear. */
+@define-color dl_ok         #93e46a;
+@define-color dl_warn       #f4b740;
+@define-color dl_fail       #ff3d3a;
+@define-color dl_idle       #5d7f7e;
+@define-color dl_busy       #7fa8ff;
+@define-color dl_copper     #c98a72; /* the sector map's contour lines */
+
+/* GTK draws an entry's placeholder in this named colour */
+@define-color placeholder_text_color @dl_text_faint;
+
+* {
+  font-family: "Saira", "JetBrainsMono Nerd Font", "JetBrainsMono NF";
+  font-size: 16px;
+}
+
+/* The Delos frame: 1 px lines, bright ticks on three corners, the fourth cut.
+   GTK 3 has no clip-path, so the cut is a gradient that starts transparent
+   and every line is its own background layer. */
 window {
-  font-family: "JetBrainsMono Nerd Font";
-  font-size: 12pt;
-  background-color: @mantle;
-  color: @text;
-  border: 2px solid @surface1;
-  border-radius: 12px;
-  padding: 12px;
+  color: @dl_text;
+  background-color: transparent;
+  background-image:
+    linear-gradient(@dl_aqua_hi, @dl_aqua_hi), linear-gradient(@dl_aqua_hi, @dl_aqua_hi),
+    linear-gradient(@dl_aqua_hi, @dl_aqua_hi), linear-gradient(@dl_aqua_hi, @dl_aqua_hi),
+    linear-gradient(@dl_aqua_hi, @dl_aqua_hi), linear-gradient(@dl_aqua_hi, @dl_aqua_hi),
+    linear-gradient(45deg, transparent 8.5px, @dl_aqua 8.5px, @dl_aqua 9.9px, transparent 9.9px),
+    linear-gradient(to left, transparent 13px, alpha(@dl_aqua, 0.34) 13px),
+    linear-gradient(to bottom, transparent 13px, alpha(@dl_aqua, 0.34) 13px),
+    linear-gradient(alpha(@dl_aqua, 0.34), alpha(@dl_aqua, 0.34)),
+    linear-gradient(alpha(@dl_aqua, 0.34), alpha(@dl_aqua, 0.34)),
+    linear-gradient(225deg, transparent 9.19px, alpha(@dl_glass, 0.94) 9.19px);
+  background-position:
+    left top, left top, left bottom, left bottom, right bottom, right bottom,
+    right top,
+    left top, right top, left top, left bottom,
+    center;
+  background-size:
+    10px 1px, 1px 10px, 10px 1px, 1px 10px, 10px 1px, 1px 10px,
+    13px 13px,
+    100% 1px, 1px 100%, 1px 100%, 100% 1px,
+    100% 100%;
+  background-repeat: no-repeat;
 }
 
-#outer-box { margin: 4px; }
+#outer-box { margin: 0; padding: 18px 18px 16px 18px; }
 
+/* the query: a line to type on, in the mono of codes and IDs */
 #input {
-  background-color: @surface0;
-  color: @text;
-  border: 2px solid @surface1;
-  border-radius: 8px;
-  padding: 6px 10px;
-  margin-bottom: 10px;
+  margin: 0 22px 12px 0; /* clear of the cut corner */
+  padding: 6px 2px 8px 2px;
+  border: none;
+  border-bottom: 1px solid alpha(@dl_aqua, 0.34);
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  outline: none;
+  font-family: "Share Tech Mono", "JetBrainsMono Nerd Font";
+  font-size: 18px;
+  color: @dl_aqua_hi;
+  caret-color: @dl_aqua_hi;
 }
 
-#prompt {
-  color: @lavender;
-  margin-right: 8px;
-}
+#input:focus { border-bottom-color: @dl_aqua; }
+#input image { margin-right: 8px; color: @dl_aqua; }
+#input selection { background-color: alpha(@dl_aqua, 0.35); color: @dl_flash; }
 
-#scroll {
-  background: transparent;
-}
+#scroll { margin: 0; border: none; background: none; }
+#inner-box { margin: 0; background: none; }
 
 #entry {
-  background-color: @surface0;
-  color: @text;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  padding: 6px 10px;
-  margin: 3px 0;
+  margin: 2px 0;
+  padding: 7px 12px;
+  border: 1px solid alpha(@dl_aqua, 0.12);
+  border-left: 2px solid alpha(@dl_aqua, 0.5);
+  border-radius: 0;
+  background-color: alpha(@dl_aqua, 0.035);
+  color: @dl_text;
+  outline: none;
+  /* the list fills from the top, a row at a time (the turns are below):
+     each is its outline first and then itself, and both simply appear.
+     That is how the show's screens build (delos: DESIGN.md section 7) and what the
+     board's tiles do (powerplant/launcher). */
+  animation: dl-appear 1ms linear backwards;
 }
+/* what a row holds: 24 ms after its outline */
+#entry #text, #entry #img { animation: dl-appear 1ms linear 24ms backwards; }
 
 #entry:selected {
-  background-color: @blue;
-  color: @crust;
-  border-color: @blue;
+  border-color: @dl_aqua;
+  border-left-color: @dl_aqua_hi;
+  background-color: alpha(@dl_aqua, 0.14);
+  box-shadow: 0 0 12px alpha(@dl_aqua, 0.22);
+  color: @dl_aqua_hi;
 }
-
-#img { margin-right: 10px; }
 
 #text { color: inherit; }
 
-#message { background-color: @surface0; border-radius: 8px; padding: 6px; }
+/* app icons keep their colour only where the selection is */
+#img { margin-right: 12px; -gtk-icon-effect: dim; }
+#entry:selected #img { -gtk-icon-effect: none; }
+
+#message { padding: 8px 12px; border: 1px solid alpha(@dl_aqua, 0.34); border-radius: 0; background: none; }
+
+@keyframes dl-appear { from { opacity: 0; } to { opacity: 1; } }
+
+/* the turns: 10 ms apart, top to bottom (CSS cannot count, so the first
+   screenful is spelled out) */
+#entry:nth-child(2) { animation-delay: 10ms; }
+#entry:nth-child(2) #text, #entry:nth-child(2) #img { animation-delay: 34ms; }
+#entry:nth-child(3) { animation-delay: 20ms; }
+#entry:nth-child(3) #text, #entry:nth-child(3) #img { animation-delay: 44ms; }
+#entry:nth-child(4) { animation-delay: 30ms; }
+#entry:nth-child(4) #text, #entry:nth-child(4) #img { animation-delay: 54ms; }
+#entry:nth-child(5) { animation-delay: 40ms; }
+#entry:nth-child(5) #text, #entry:nth-child(5) #img { animation-delay: 64ms; }
+#entry:nth-child(6) { animation-delay: 50ms; }
+#entry:nth-child(6) #text, #entry:nth-child(6) #img { animation-delay: 74ms; }
+#entry:nth-child(7) { animation-delay: 60ms; }
+#entry:nth-child(7) #text, #entry:nth-child(7) #img { animation-delay: 84ms; }
+#entry:nth-child(8) { animation-delay: 70ms; }
+#entry:nth-child(8) #text, #entry:nth-child(8) #img { animation-delay: 94ms; }
+#entry:nth-child(9) { animation-delay: 80ms; }
+#entry:nth-child(9) #text, #entry:nth-child(9) #img { animation-delay: 104ms; }
+#entry:nth-child(10) { animation-delay: 90ms; }
+#entry:nth-child(10) #text, #entry:nth-child(10) #img { animation-delay: 114ms; }
+#entry:nth-child(11) { animation-delay: 100ms; }
+#entry:nth-child(11) #text, #entry:nth-child(11) #img { animation-delay: 124ms; }
+#entry:nth-child(12) { animation-delay: 110ms; }
+#entry:nth-child(12) #text, #entry:nth-child(12) #img { animation-delay: 134ms; }
+#entry:nth-child(13) { animation-delay: 120ms; }
+#entry:nth-child(13) #text, #entry:nth-child(13) #img { animation-delay: 144ms; }
+#entry:nth-child(14) { animation-delay: 130ms; }
+#entry:nth-child(14) #text, #entry:nth-child(14) #img { animation-delay: 154ms; }
+#entry:nth-child(n+15) { animation-delay: 140ms; }
+#entry:nth-child(n+15) #text, #entry:nth-child(n+15) #img { animation-delay: 164ms; }
