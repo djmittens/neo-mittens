@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Calculator
+Comment=Work out an expression and copy the result
+Exec=sh -c "exec ~/.config/wofi/calc.sh"
+Icon=accessories-calculator
+Keywords=calc;math;sum;
+Terminal=false
+Categories=Utility;

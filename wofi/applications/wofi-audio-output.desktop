@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Audio output
+Comment=Choose where sound plays
+Exec=audio-switch menu
+Icon=multimedia-volume-control
+Keywords=sound;speakers;tv;hdmi;headphones;sink;
+Terminal=false
+Categories=Utility;

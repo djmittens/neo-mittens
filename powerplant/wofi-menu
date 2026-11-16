@@ -1,0 +1,27 @@
+#!/bin/sh
+# wofi-menu - wofi, one at a time.
+#
+# Usage: wofi-menu [wofi arguments...]
+#
+# Every wofi menu on this desktop (the launcher, emoji, calculator, audio
+# output, ...) is started through this. While one is up, starting another
+# closes the one on screen instead of stacking a second on top of it: pressing
+# a menu's key again dismisses it. In that case this exits 1, as wofi does
+# when it is cancelled.
+#
+# A lock decides, not `pgrep wofi`: two quick presses would both look before
+# either wofi had started.
+lock="${XDG_RUNTIME_DIR:-/tmp}/wofi-menu.lock"
+exec 9>>"$lock"
+if ! flock -n 9; then
+  # The lock file's age is the age of the menu on screen. One that has only
+  # just opened stays: a double tap must not open it and close it again.
+  opened=$(stat -c %.9Y "$lock" | tr -d .)
+  if [ $(( ($(date +%s%N) - opened) / 1000000 )) -ge 400 ]; then
+    pkill -x wofi
+  fi
+  exit 1
+fi
+touch "$lock"
+# wofi does not get the lock's descriptor: nothing it starts may hold the lock.
+wofi "$@" 9>&-

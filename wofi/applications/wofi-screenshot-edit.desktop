@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Screenshot area and edit
+Comment=Select an area and open it in the editor
+Exec=grimblast --notify edit area
+Icon=applets-screenshooter
+Keywords=capture;grab;snip;annotate;
+Terminal=false
+Categories=Utility;

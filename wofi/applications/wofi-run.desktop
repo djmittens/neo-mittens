@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Run command
+Comment=Run a shell command; remembers the ones run before
+Exec=sh -c "exec ~/.config/wofi/run.sh"
+Icon=utilities-terminal
+Keywords=shell;exec;terminal;
+Terminal=false
+Categories=Utility;

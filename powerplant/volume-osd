@@ -1,0 +1,407 @@
+#!/usr/bin/env python3
+"""volume-osd - on-screen meter for the default PipeWire output.
+
+Usage:
+  volume-osd show      # pop the meter (what the volume keys run, after wpctl)
+  volume-osd daemon    # run the popup process without showing anything yet
+
+The meter only displays. The volume keys in hypr/hyprland.lua change the
+volume with wpctl and then run `volume-osd show`, so they keep working when
+this script cannot run.
+
+A resident process owns the popup so that it appears at once: starting Python
+and GTK for every key repeat would lag behind the key. `show` sends that
+process a datagram, and starts it first if it is not running (it is also
+started at login, so the first key press is not the slow one).
+
+The output name comes from `audio-switch current`, which is where the
+friendly labels ("Speakers", "TV (HDMI)") live.
+
+The look and the motion are Delos (delos/palette.css, and DESIGN.md in the
+delos repository): a card of tablet glass whose frame is drawn, a
+line out of the middle that opens, its level as a row of cells. Only the
+frame moves: the level is shown as it is, at once.
+
+Needs gtk4, gtk4-layer-shell and python-gobject.
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import delos  # noqa: E402
+
+NAME = "volume-osd"
+SELF = os.path.realpath(__file__)
+
+HIDE_AFTER_MS = 1500
+# The card unrolls from its top edge and rolls back up to it (delos.py,
+# unroll_class): nothing is zoomed, faded or grown out of its middle. Quick:
+# this is feedback on a key press.
+UNROLL_MS = 110
+ROLL_UP_MS = 80
+
+# One cell per 5% step of the volume keys.
+CELLS = 20
+CELL_WIDTH = 15
+CELL_HEIGHT = 10
+CELL_GAP = 3
+GLOW = 6  # how far the glow of the lit cells reaches, in px
+
+# Material Design glyphs from the Nerd Font.
+ICON_MUTED = "\U000f0581"  # volume-off
+ICON_LEVELS = ("\U000f057f", "\U000f0580", "\U000f057e")  # volume-low, -medium, -high
+
+
+def run_daemon(show_on_start):
+    sock = delos.claim(NAME)
+    if sock is None:
+        if show_on_start:
+            delos.send(NAME)
+        return 0
+
+    import re
+    from ctypes import CDLL
+
+    # A popup this small gains nothing from GTK's GPU renderers: with cairo it
+    # is on screen in half the time after a cold start and holds about 50 MB
+    # less memory.
+    os.environ.setdefault("GSK_RENDERER", "cairo")
+
+    # gtk4-layer-shell has to be loaded before libwayland-client, which the
+    # Gtk import below pulls in.
+    CDLL("libgtk4-layer-shell.so")
+
+    import cairo
+    import gi
+
+    gi.require_version("Gdk", "4.0")
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Gtk4LayerShell", "1.0")
+    from gi.repository import Gdk, Gio, GLib, Gtk, Pango
+    from gi.repository import Gtk4LayerShell as LayerShell
+
+    if Gdk.Display.get_default() is None or not LayerShell.is_supported():
+        print("volume-osd: needs a Wayland compositor with layer-shell", file=sys.stderr)
+        return 1
+
+    palette = delos.load_palette()
+    void, aqua, aqua_hi, text, idle = (
+        palette[name] for name in ("dl_void", "dl_aqua", "dl_aqua_hi", "dl_text", "dl_idle"))
+    rgb, css_rgba, mix = delos.rgb, delos.css_rgba, delos.mix
+
+    class Query:
+        """Runs a command for its stdout, one run at a time.
+
+        A request that arrives while the command is running makes it run once
+        more afterwards, so the last result always postdates the last request.
+        """
+
+        def __init__(self, argv, on_output):
+            self.argv = argv
+            self.on_output = on_output
+            self.running = False
+            self.again = False
+
+        def spawn(self):
+            launcher = Gio.SubprocessLauncher.new(
+                Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE)
+            return launcher.spawnv(self.argv)
+
+        def prime(self):
+            """Runs the command and waits for it, to have a result before the first frame."""
+            try:
+                process = self.spawn()
+                _, output, _ = process.communicate_utf8(None, None)
+            except GLib.Error:
+                return
+            if process.get_successful():
+                self.on_output(output)
+
+        def request(self):
+            if self.running:
+                self.again = True
+                return
+            try:
+                process = self.spawn()
+            except GLib.Error:
+                return
+            self.running = True
+            process.communicate_utf8_async(None, None, self.finished)
+
+        def finished(self, process, result):
+            self.running = False
+            try:
+                _, output, _ = process.communicate_utf8_finish(result)
+            except GLib.Error:
+                output = None
+            if output is not None and process.get_successful():
+                self.on_output(output)
+            if self.again:
+                self.again = False
+                self.request()
+
+    class Meter(Gtk.DrawingArea):
+        """A row of cells, as many lit as the level has reached.
+
+        It shows the level at once, also when the popup opens. A meter that
+        ran up to the level by itself would read as the volume being turned.
+        """
+
+        def __init__(self):
+            super().__init__()
+            self.set_content_width(CELLS * CELL_WIDTH + (CELLS - 1) * CELL_GAP + 2 * GLOW)
+            self.set_content_height(CELL_HEIGHT + 2 * GLOW)
+            self.set_draw_func(self.draw)
+            self.lit = 0
+            self.muted = False
+
+        def set_state(self, level, muted):
+            self.lit = round(min(max(level, 0.0), 1.0) * CELLS)
+            self.muted = muted
+            self.queue_draw()
+
+        def draw(self, _area, cr, _width, height):
+            top = (height - CELL_HEIGHT) / 2
+            fill = idle if self.muted else aqua
+            for index in range(CELLS):
+                left = GLOW + index * (CELL_WIDTH + CELL_GAP)
+                if index >= self.lit:
+                    cr.rectangle(left + 0.5, top + 0.5, CELL_WIDTH - 1, CELL_HEIGHT - 1)
+                    cr.set_source_rgba(*rgb(aqua), 0.22)
+                    cr.set_line_width(1)
+                    cr.stroke()
+                    continue
+                if not self.muted:
+                    # A few growing, faint copies stand in for a blur.
+                    for spread in (GLOW, GLOW * 0.6, GLOW * 0.25):
+                        cr.rectangle(
+                            left - spread, top - spread,
+                            CELL_WIDTH + 2 * spread, CELL_HEIGHT + 2 * spread)
+                        cr.set_source_rgba(*rgb(fill), 0.05)
+                        cr.fill()
+                cr.rectangle(left, top, CELL_WIDTH, CELL_HEIGHT)
+                cr.set_source_rgb(*rgb(fill))
+                cr.fill()
+
+    # Every class carries the script's name: GTK themes style the generic
+    # names (.card, .osd, .icon), and a theme installed as the user's gtk.css
+    # outranks this provider.
+    provider = Gtk.CssProvider()
+    provider.load_from_string(f"""
+        .volume-osd {{
+            padding: 16px 24px 13px 18px;
+            {delos.frame_css(palette)}
+            font-family: "Saira", "JetBrainsMono Nerd Font", sans-serif;
+            color: {text};
+        }}
+        /* Frosted glass, once the card stands. It is a widget of its own
+           behind the card: on the card itself the blur would be made again
+           at every step of the meter (8 to 13 ms a frame, measured on the
+           board). */
+        .delos-glass.settled {{ backdrop-filter: blur(12px); }}
+
+        /* a tile: the rounded square of the tablets' bottom row */
+        .volume-osd-tile {{
+            min-width: 46px;
+            min-height: 46px;
+            border-radius: 8px;
+            background-color: {mix(void, aqua, 0.16)};
+            box-shadow: inset 0 0 0 1px {css_rgba(aqua, 0.6)};
+            font-family: "JetBrainsMono Nerd Font", "JetBrainsMono NF";
+            font-size: 26px;
+            color: {aqua};
+        }}
+        .volume-osd-muted .volume-osd-tile {{
+            background-color: {mix(void, idle, 0.16)};
+            box-shadow: inset 0 0 0 1px {css_rgba(idle, 0.6)};
+            color: {idle};
+        }}
+        .volume-osd-output {{
+            font-size: 13px;
+            font-weight: 600;
+            font-stretch: semi-expanded;
+            letter-spacing: 0.14em;
+        }}
+        .volume-osd-value {{
+            font-size: 21px;
+            font-weight: 300;
+            font-stretch: semi-expanded;
+            font-feature-settings: "tnum";
+            color: {aqua_hi};
+        }}
+        .volume-osd-muted .volume-osd-value {{ color: {idle}; }}
+        .volume-osd-meter {{ margin: 0 -{GLOW}px; }}
+    """)
+    Gtk.StyleContext.add_provider_for_display(
+        Gdk.Display.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    tile = Gtk.Label(css_classes=["volume-osd-tile"], valign=Gtk.Align.CENTER)
+    output = Gtk.Label(
+        css_classes=["volume-osd-output"], xalign=0, hexpand=True,
+        ellipsize=Pango.EllipsizeMode.END, max_width_chars=10)
+    value = Gtk.Label(css_classes=["volume-osd-value"], xalign=1, width_chars=7)
+    meter = Meter()
+    meter.add_css_class("volume-osd-meter")
+
+    heading = Gtk.Box(spacing=12)
+    heading.append(output)
+    heading.append(value)
+    column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.CENTER)
+    column.append(heading)
+    column.append(meter)
+    card = Gtk.Box(spacing=18, css_classes=["volume-osd"])
+    card.append(tile)
+    card.append(column)
+
+    glass = Gtk.Box(css_classes=["delos-glass"])
+    on_glass = Gtk.Overlay(child=glass)
+    on_glass.add_overlay(card)
+    on_glass.set_measure_overlay(card, True)
+    roll = delos.unroll_class()(on_glass, aqua_hi, lambda: 2)  # its top edge stands first
+
+    window = Gtk.Window(child=roll, resizable=False)
+    window.remove_css_class("background")  # the theme paints that class opaque
+    LayerShell.init_for_window(window)
+    LayerShell.set_namespace(window, "volume-osd")
+    LayerShell.set_layer(window, LayerShell.Layer.OVERLAY)
+    LayerShell.set_anchor(window, LayerShell.Edge.BOTTOM, True)
+    LayerShell.set_margin(window, LayerShell.Edge.BOTTOM, 140)
+    LayerShell.set_keyboard_mode(window, LayerShell.KeyboardMode.NONE)
+    # An empty input region: clicks go to whatever is underneath.
+    window.connect("map", lambda *_: window.get_surface().set_input_region(cairo.Region()))
+
+    def on_volume(reply):
+        match = re.match(r"Volume: ([0-9.]+)( \[MUTED\])?", reply)
+        if not match:
+            return
+        level, muted = float(match[1]), bool(match[2])
+        meter.set_state(level, muted)
+        # a value sits in brackets
+        bracket = idle if muted else aqua
+        value.set_markup(
+            f'<span foreground="{bracket}">[</span> {round(level * 100)} <span foreground="{bracket}">]</span>')
+        if muted:
+            tile.set_label(ICON_MUTED)
+            card.add_css_class("volume-osd-muted")
+        else:
+            tile.set_label(ICON_LEVELS[min(int(level * 3), 2)])
+            card.remove_css_class("volume-osd-muted")
+
+    def on_label(reply):
+        # a small filled square leads every label
+        name = GLib.markup_escape_text(reply.strip().upper() or "OUTPUT")
+        output.set_markup(f'<span foreground="{aqua}">■</span>  {name}')
+
+    on_label("")
+    env_c = ["env", "LC_ALL=C"]  # the parsed outputs are otherwise localised
+    volume = Query(env_c + ["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"], on_volume)
+    label = Query([os.path.join(os.path.dirname(SELF), "audio-switch"), "current"], on_label)
+
+    hide_timer = 0
+    closing_timer = 0
+
+    def opened():
+        glass.add_css_class("settled")
+        return GLib.SOURCE_REMOVE
+
+    def closed():
+        nonlocal closing_timer
+        closing_timer = 0
+        window.set_visible(False)
+        return GLib.SOURCE_REMOVE
+
+    def hide():
+        nonlocal hide_timer, closing_timer
+        hide_timer = 0
+        glass.remove_css_class("settled")
+        roll.close(ROLL_UP_MS)
+        closing_timer = GLib.timeout_add(ROLL_UP_MS + 12, closed)
+        return GLib.SOURCE_REMOVE
+
+    def show():
+        nonlocal hide_timer, closing_timer
+        volume.request()
+        if closing_timer:
+            # caught rolling up: stand again
+            GLib.source_remove(closing_timer)
+            closing_timer = 0
+            roll.stand()
+            glass.add_css_class("settled")
+        elif hide_timer:
+            GLib.source_remove(hide_timer)
+        else:
+            # The label is kept current by watch_outputs(); this covers what
+            # it cannot see, such as the TV's name turning up after boot.
+            label.request()
+            roll.open(0, 0, UNROLL_MS)
+            window.set_visible(True)
+            GLib.timeout_add(UNROLL_MS + 30, opened)
+        hide_timer = GLib.timeout_add(HIDE_AFTER_MS, hide)
+
+    def on_poke(_fd, _condition):
+        delos.messages(sock)  # however many: one show
+        show()
+        return GLib.SOURCE_CONTINUE
+
+    def watch_outputs():
+        """Follows PipeWire so the popup is right the moment it appears.
+
+        A changed default output, or a sink coming or going, refreshes the
+        label and level. Plain volume changes are only followed while the
+        popup is up. (Card events are no use here: PipeWire sends one with
+        every volume change.)
+        """
+        launcher = Gio.SubprocessLauncher.new(
+            Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE)
+        try:
+            process = launcher.spawnv(env_c + ["pactl", "subscribe"])
+        except GLib.Error:
+            return GLib.SOURCE_REMOVE
+        lines = Gio.DataInputStream.new(process.get_stdout_pipe())
+
+        def on_line(_stream, result):
+            try:
+                line, _ = lines.read_line_finish_utf8(result)
+            except GLib.Error:
+                line = None
+            if line is None:
+                # pactl exits when PipeWire restarts; pick it up again.
+                process.force_exit()
+                GLib.timeout_add_seconds(3, watch_outputs)
+                return
+            event = re.match(r"Event '(\w+)' on ([\w-]+)", line)
+            kind, subject = event.groups() if event else (None, None)
+            if subject == "server" or (subject == "sink" and kind != "change"):
+                label.request()
+                volume.request()
+            elif subject == "sink" and window.get_visible():
+                volume.request()
+            lines.read_line_async(GLib.PRIORITY_DEFAULT, None, on_line)
+
+        lines.read_line_async(GLib.PRIORITY_DEFAULT, None, on_line)
+        return GLib.SOURCE_REMOVE
+
+    GLib.io_add_watch(sock.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN, on_poke)
+    volume.prime()
+    label.prime()
+    watch_outputs()
+    if show_on_start:
+        show()
+    GLib.MainLoop().run()
+    return 0
+
+
+def main(argv):
+    command = argv[1:] or ["show"]
+    if command == ["show"]:
+        if not delos.send(NAME):
+            os.execv(sys.executable, [sys.executable, SELF, "daemon", "--show"])
+        return 0
+    if command in (["daemon"], ["daemon", "--show"]):
+        return run_daemon(show_on_start="--show" in command)
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

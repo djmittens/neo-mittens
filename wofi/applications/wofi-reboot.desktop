@@ -2,7 +2,7 @@
 Type=Application
 Name=Reboot
 Comment=Reboot the system
-Exec=sh -lc 'systemctl reboot'
+Exec=systemctl reboot
 Icon=system-reboot
 Terminal=false
 Categories=System;

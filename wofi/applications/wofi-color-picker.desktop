@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Color picker
+Comment=Click a pixel; its colour is copied
+Exec=hyprpicker -a
+Icon=gcolor3
+Keywords=colour;pixel;hex;eyedropper;
+Terminal=false
+Categories=Utility;

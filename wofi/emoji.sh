@@ -54,7 +54,7 @@ main() {
   fi
 
   local line emoji desc
-  line=$(wofi --dmenu --prompt "Emoji" --insensitive --width 800 < "$LIST_FILE") || exit 0
+  line=$(wofi-menu --dmenu --prompt "EMOJI" --insensitive --width 800 < "$LIST_FILE") || exit 0
   [ -z "${line:-}" ] && exit 0
 
   emoji="${line%%$'\t'*}"

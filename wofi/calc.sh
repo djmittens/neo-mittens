@@ -27,10 +27,10 @@ copy_clipboard() {
 main() {
   local expr result choice
   while true; do
-    expr=$(printf '' | wofi --dmenu --prompt "Calc" --insensitive --width 640) || exit 0
+    expr=$(printf '' | wofi-menu --dmenu --prompt "CALC" --insensitive --width 640) || exit 0
     [ -z "${expr:-}" ] && exit 0
     result=$(calc "$expr")
-    choice=$(printf '%s\nCopy\nNew\nQuit' "$result" | wofi --dmenu --prompt "Result" --insensitive --width 480) || exit 0
+    choice=$(printf '%s\nCopy\nNew\nQuit' "$result" | wofi-menu --dmenu --prompt "RESULT" --insensitive --width 480) || exit 0
     case "$choice" in
       Copy)
         printf '%s' "$result" | copy_clipboard ;;

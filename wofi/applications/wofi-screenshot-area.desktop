@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Screenshot area
+Comment=Select an area; it is copied and saved
+Exec=grimblast --notify copysave area
+Icon=applets-screenshooter
+Keywords=capture;grab;snip;
+Terminal=false
+Categories=Utility;

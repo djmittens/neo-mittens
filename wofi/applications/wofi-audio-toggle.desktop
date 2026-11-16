@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Audio: flip Speakers / TV
+Comment=Switch sound to the other favorite output
+Exec=audio-switch toggle
+Icon=audio-speakers
+Keywords=sound;speakers;tv;hdmi;sink;
+Terminal=false
+Categories=Utility;

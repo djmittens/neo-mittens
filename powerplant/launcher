@@ -1,0 +1,933 @@
+#!/usr/bin/env python3
+"""launcher - the Super+R board: open windows, apps and actions as tiles.
+
+Usage:
+  launcher [show]        # open the board, or close it if it is open
+  launcher show QUERY    # open it with QUERY already typed
+  launcher open QUERY    # open what QUERY selects, without showing the board
+  launcher daemon        # run the board's process without showing it
+
+The board has three sections:
+  WINDOWS  the open windows as cards, most recently used first;
+  APPS     the applications as tiles: the ones you launch, most launched
+           first, until you type; then whatever matches;
+  ACTIONS  the desktop entries in wofi/applications (emoji, calculator,
+           audio output, screenshots, run a command, power).
+Typing narrows all three at once and selects the best match. The arrows move
+over the grid, Tab and Ctrl+N / Ctrl+P step through it, Return opens the
+selection, Escape or Ctrl+C closes the board.
+
+A telemetry panel stands on each side of the board (powerplant/telemetry.py,
+drawn by telemetry_draw.py): the machine on the left, and on the right who is
+at work, which is the Claude Code sessions running here and the fleet.
+
+A resident process owns the board so that it appears at once; `show` only
+sends it a message, and starts it first if it is not running. That also makes
+it single: a second press of the key closes the board instead of opening
+another.
+
+The look and the motion are Delos (delos/palette.css; the design system and
+the research behind it are the delos repository: DESIGN.md, research/ANALYSIS.md).
+
+Needs gtk4, gtk4-layer-shell and python-gobject.
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import delos  # noqa: E402
+
+NAME = "launcher"
+SELF = os.path.realpath(__file__)
+
+SECTIONS = ("windows", "apps", "actions")
+COLUMNS = (4, 9, 9)  # tiles per row, per section
+IDLE_APPS = 18  # apps shown before anything is typed, at most
+FOUND_APPS = 27  # apps shown for a query at most
+# Desktop entries in a folder of this name are the ACTIONS section; bootstrap
+# links wofi/applications there.
+ACTIONS_FOLDER = "wofi-sys"
+
+# The board keeps its width and its top edge whatever it holds, so the query
+# line stays where it is while typing; it grows downwards.
+BOARD_WIDTH = 1124
+TOP_MARGIN = 320
+TELEMETRY_WIDTH = 540
+GAP = 14  # between a telemetry panel and the board
+
+# How large the type is. The sizes here and in the telemetry panels were set
+# in pixels, and a pixel is not a size: on the 57-inch G9 (7680x2160 on 1.4 m
+# of glass, 139 to the inch) the panels' small print stood 1.8 mm tall, where
+# the terminal's type on that monitor is 2.9 mm and the bar's small print 2.4.
+# So the smallest print is given a size on the glass, and the monitor the
+# board opens on says how many pixels that is (sizes_for):
+#   - the telemetry panels are drawings: they are shown larger as a whole;
+#   - the board is widgets: its type is made larger, and nothing else.
+# Neither is ever made smaller than it was drawn.
+SMALL_PRINT_MM = 2.4  # the em of the smallest print: 13 px on that G9
+PANEL_SMALL_PRINT = 10  # the smallest type in the telemetry panels' drawings (telemetry_draw.STYLES)
+BOARD_SMALL_PRINT = 12  # the smallest type in the board's stylesheet, in px
+MOST = 1.6  # nothing grows past this, whatever a monitor says of itself (a television's size is often wrong)
+
+
+def sizes_for(monitor):
+    """(How much larger the telemetry panels are shown, how much larger the board's type is set) on this monitor.
+
+    monitor: one of `hyprctl monitors -j`. One that does not say how large it is gets everything as drawn.
+    """
+    try:
+        pixel_mm = monitor["physicalWidth"] / (monitor["width"] / (monitor.get("scale") or 1))
+    except (KeyError, TypeError, ZeroDivisionError):
+        return 1.0, 1.0
+    if pixel_mm <= 0:
+        return 1.0, 1.0
+    small_print = SMALL_PRINT_MM / pixel_mm  # in pixels
+    # in steps of a twentieth, so that it does not differ between two monitors that are nearly alike
+    return tuple(min(MOST, max(1.0, round(small_print / drawn * 20) / 20))
+                 for drawn in (PANEL_SMALL_PRINT, BOARD_SMALL_PRINT))
+
+# How the board opens. Nothing is zoomed, faded or grown out of its middle:
+# each of those reads as depth, and the show's screens are flat (the delos
+# repository's DESIGN.md, section 7). The board's top strip stands first, at its place: its top edge
+# and the line you type on. The rest unrolls from under that strip, a bright
+# line riding the edge, and what it passes is there: sections in their order,
+# top to bottom. That is the part you act on, and it stands within a seventh
+# of a second.
+#
+# The telemetry panels are built off the board, as the show builds a screen
+# in a chain from the thing that was touched. A strip as high as the board's
+# grows sideways out of each of its top corners; where the strip ends, the
+# panel's outline is traced down; then the panel stands and its instruments
+# assemble one after another, each as its line work before it is itself
+# (telemetry_draw's schedule()): the dial is swept round, the traces are
+# drawn across, the tiles are hung on their bus. That takes about half a
+# second, at something like the show's own pace, and holds nothing up.
+# Values are never run up: an instrument arrives showing what it reads.
+#
+# The frosted glass comes last, when nothing moves any more. Closing is
+# quick: the board rolls back up to its strip, the panels' strips draw back
+# into it, and it is gone.
+#
+# Times are milliseconds; MOTION stretches them all, to study the motion (1
+# is the designed speed).
+MOTION = 1
+HOLD_MS = 24 * MOTION  # the board's top strip standing alone
+UNROLL_MS = 110 * MOTION  # the board unrolling from under it
+PANEL_DELAY_MS = 30 * MOTION  # when the panels' strips start out of the board's corners,
+PANEL_GROW_MS = 60 * MOTION  # how long a strip takes to grow,
+PANEL_TRACE_MS = 60 * MOTION  # and the outline to be traced down from it
+PANEL_TEMPO = 0.85 * MOTION  # the pace of the instruments' assembly (1 takes about 500 ms)
+ROLL_UP_MS = 80 * MOTION  # closing: everything back up to its strip
+OPEN_MS = PANEL_DELAY_MS + PANEL_GROW_MS + 20 * MOTION + 520 * PANEL_TEMPO
+CLOSE_MS = ROLL_UP_MS + 12 * MOTION
+STRIP = 82  # how high the top strips are: the line you type on; a panel's name and state
+DOUBLE_TAP_SECONDS = 0.4  # a second press this soon after opening is ignored
+
+CACHE_HOME = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+COUNTS_FILE = os.path.join(CACHE_HOME, "launcher-counts.json")
+# The launch counts wofi kept, as "<count> <desktop file>" lines: the start
+# for our own.
+WOFI_COUNTS_FILE = os.path.join(CACHE_HOME, "wofi-drun")
+
+
+def word_score(word, text):
+    """How well one typed word fits `text`, both lower case; 0 is no fit."""
+    at = text.find(word)
+    if at == 0:
+        return 100
+    if at > 0:
+        return 60 if text[at - 1].isalnum() else 80
+    # the letters in order, close together: "ffx" for firefox
+    position, first = 0, None
+    for letter in word:
+        position = text.find(letter, position)
+        if position < 0:
+            return 0
+        first = position if first is None else first
+        position += 1
+    spread = position - first
+    if len(word) < 2 or spread > 2 * len(word) + 2:
+        return 0
+    return 40 - (spread - len(word)) * 3
+
+
+def match_score(query, name, extra=""):
+    """How well a typed query fits an item; 0 means it is not a match.
+
+    Every word of the query has to fit the name, or the extra text (keywords,
+    description) at half the worth. A short name beats a long one.
+    """
+    words = query.lower().split()
+    if not words:
+        return 1.0
+    name, extra = name.lower(), extra.lower()
+    total = 0.0
+    for word in words:
+        in_extra = extra.find(word)
+        best = max(word_score(word, name), 30 if in_extra >= 0 else 0)
+        if not best:
+            return 0.0
+        total += best
+    return total / len(words) - min(len(name), 100) * 0.05
+
+
+def step(counts, at, key):
+    """Where the selection goes for a key.
+
+    `counts` is the number of tiles showing in each section, `at` is
+    (section, tile). "next" and "prev" walk every tile in reading order;
+    "up" and "down" move by rows and cross from one section to the next.
+    """
+    live = [section for section, count in enumerate(counts) if count]
+    if not live:
+        return at
+    section, tile = at
+    if section not in live:
+        return (live[0], 0)
+    tile = min(tile, counts[section] - 1)
+    order = [(s, t) for s in live for t in range(counts[s])]
+    here = order.index((section, tile))
+    if key in ("next", "right"):
+        return order[(here + 1) % len(order)]
+    if key in ("prev", "left"):
+        return order[(here - 1) % len(order)]
+
+    columns = COLUMNS[section]
+    row, column = divmod(tile, columns)
+    place = live.index(section)
+    if key == "down":
+        if (row + 1) * columns < counts[section]:
+            return (section, min(tile + columns, counts[section] - 1))
+        if place + 1 == len(live):
+            return (section, tile)
+        below = live[place + 1]
+        return (below, min(column * COLUMNS[below] // columns, counts[below] - 1))
+    if key == "up":
+        if row > 0:
+            return (section, tile - columns)
+        if place == 0:
+            return (section, tile)
+        above = live[place - 1]
+        last_row = (counts[above] - 1) // COLUMNS[above] * COLUMNS[above]
+        return (above, min(last_row + column * COLUMNS[above] // columns, counts[above] - 1))
+    return (section, tile)
+
+
+def run_daemon(first_message):
+    sock = delos.claim(NAME)
+    if sock is None:
+        if first_message:
+            delos.send(NAME, first_message)
+        return 0
+
+    import json
+    import re
+    import subprocess
+    import time
+    from ctypes import CDLL
+
+    # gtk4-layer-shell has to be loaded before libwayland-client, which the
+    # Gtk import below pulls in.
+    CDLL("libgtk4-layer-shell.so")
+
+    import gi
+
+    gi.require_version("Gdk", "4.0")
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Gtk4LayerShell", "1.0")
+    from gi.repository import Gdk, Gio, GLib, Gtk, Pango
+    from gi.repository import Gtk4LayerShell as LayerShell
+
+    display = Gdk.Display.get_default()
+    if display is None or not LayerShell.is_supported():
+        print("launcher: needs a Wayland compositor with layer-shell", file=sys.stderr)
+        return 1
+
+    import goto_session
+    import telemetry
+
+    palette = delos.load_palette()
+    void, aqua, aqua_hi, text, text_dim, text_faint = (
+        palette[name] for name in
+        ("dl_void", "dl_aqua", "dl_aqua_hi", "dl_text", "dl_text_dim", "dl_text_faint"))
+
+    # ---- what the board holds ------------------------------------------
+
+    class Item:
+        """A tile: something to switch to or to start."""
+
+        def __init__(self, section, name, extra, icon, target, detail="", meta="", tag="", idle=True):
+            self.section = section  # index into SECTIONS
+            self.name = name
+            self.extra = extra  # also searched, at half the worth
+            self.detail = detail  # said about it under the board when it is selected
+            self.icon = icon
+            self.target = target  # ("window", address) or ("app", desktop file[:action])
+            self.meta = meta  # a window's app, under its title
+            self.tag = tag  # a window's workspace
+            self.idle = idle  # shown before anything is typed
+            self.place = -1  # position in its section right now; -1 is hidden
+            self.child = None  # its widget
+
+    def load_counts():
+        try:
+            with open(COUNTS_FILE, encoding="utf-8") as file:
+                return json.load(file)
+        except (OSError, ValueError):
+            pass
+        counts = {}
+        try:
+            with open(WOFI_COUNTS_FILE, encoding="utf-8") as file:
+                for line in file:
+                    count, _, path = line.rstrip("\n").partition(" ")
+                    if count.isdigit() and path.endswith(".desktop"):
+                        counts[path] = int(count)
+        except OSError:
+            pass
+        return counts
+
+    counts = load_counts()
+    icon_theme = Gtk.IconTheme.get_for_display(display)
+    fallback_icon = Gio.ThemedIcon.new("application-x-executable")
+    apps_by_class = {}  # lower-case window class -> (name, icon) of the app it belongs to
+
+    def app_items():
+        items = []
+        apps_by_class.clear()
+        for app in Gio.AppInfo.get_all():
+            path = app.get_filename()
+            if not path or not app.should_show():
+                continue
+            section = 2 if f"/{ACTIONS_FOLDER}/" in path else 1
+            name = app.get_display_name()
+            icon = app.get_icon() or fallback_icon
+            extra = " ".join(filter(None, [
+                app.get_generic_name(), app.get_description(),
+                " ".join(app.get_keywords() or []), os.path.basename(path)]))
+            detail = app.get_description() or app.get_generic_name() or ""
+            items.append(Item(section, name, extra, icon, ("app", path), detail=detail))
+            # an app's own actions ("New private window") are found by typing
+            for action in app.list_actions():
+                items.append(Item(
+                    section, f"{name}: {app.get_action_name(action)}", extra, icon,
+                    ("app", f"{path}:{action}"), detail=detail, idle=False))
+            for key in (app.get_startup_wm_class(), os.path.basename(path)[:-len(".desktop")]):
+                if key:
+                    apps_by_class.setdefault(key.lower(), (name, icon))
+        return items
+
+    def window_items():
+        """The mapped windows other than the focused one, most recently used first."""
+        try:
+            reply = subprocess.run(
+                ["hyprctl", "clients", "-j"], capture_output=True, text=True, timeout=2, check=True)
+            clients = json.loads(reply.stdout)
+        except (OSError, subprocess.SubprocessError, ValueError):
+            return []  # not on Hyprland: the board is apps and actions
+        clients = [c for c in clients if c.get("mapped") and c.get("focusHistoryID") != 0]
+        items = []
+        for client in sorted(clients, key=lambda c: c.get("focusHistoryID", 0)):
+            app = client.get("class") or ""
+            app_name, icon = apps_by_class.get(app.lower(), (app, fallback_icon))
+            if app and icon_theme.has_icon(app):
+                icon = Gio.ThemedIcon.new(app)
+            workspace = client["workspace"]["name"].removeprefix("special:").upper()
+            title = " ".join((client.get("title") or app).split())
+            items.append(Item(
+                0, title, f"{app} {app_name} window", icon, ("window", client["address"]),
+                detail=title, meta=app_name, tag=workspace))
+        return items
+
+    # ---- the look -----------------------------------------------------
+
+    provider = Gtk.CssProvider()
+    sizes = (1.0, 1.0)  # how much larger the panels are shown and the board's type is set (sizes_for)
+
+    def stylesheet():
+        """The board's styles at the sizes in force: its type that much larger, the panels' margins too."""
+        zoom, type_size = sizes
+        styles = board_styles
+        if type_size != 1.0:
+            styles = re.sub(r"font-size: (\d+)px", lambda found: f"font-size: {int(found[1]) * type_size:.1f}px", styles)
+        return styles + telemetry.panel_css(palette, zoom=zoom)
+
+    board_styles = f"""
+        .launcher {{
+            padding: 20px 26px 22px 26px;
+            {delos.frame_css(palette, 0.92)}
+            font-family: "Saira", "JetBrainsMono Nerd Font", sans-serif;
+            font-size: 14px;
+            color: {text};
+        }}
+        /* Frosted glass, once everything stands. It is a widget of its own
+           behind each panel (on_glass, below), not a property of the panel. */
+        .delos-glass.settled {{ backdrop-filter: blur(12px); }}
+
+        /* the query: a line to type on, in the mono of codes and IDs */
+        .launcher-query {{
+            margin: 0 22px 6px 0;
+            padding: 0 2px 10px 2px;
+            box-shadow: inset 0 -1px 0 {delos.css_rgba(aqua, 0.34)};
+        }}
+        .launcher-prompt {{ margin-right: 12px; font-size: 22px; color: {aqua}; }}
+        .launcher-query text {{
+            min-height: 0;
+            background: none;
+            font-family: "Share Tech Mono", "JetBrainsMono Nerd Font", monospace;
+            font-size: 19px;
+            color: {aqua_hi};
+            caret-color: {aqua_hi};
+        }}
+        .launcher-query text > placeholder {{ color: {text_faint}; }}
+        .launcher-query text > selection {{ background-color: {delos.css_rgba(aqua, 0.35)}; }}
+
+        .launcher scrolledwindow, .launcher viewport, .launcher flowbox {{
+            margin: 0; padding: 0; border: none; background: none; box-shadow: none;
+        }}
+        .launcher scrolledwindow undershoot, .launcher scrolledwindow overshoot {{ background: none; }}
+
+        /* a small filled square leads every label; its count sits in brackets */
+        .launcher-head {{
+            margin: 16px 0 8px 2px;
+            font-size: 12px;
+            font-weight: 600;
+            font-stretch: semi-expanded;
+            letter-spacing: 0.16em;
+            color: {text_dim};
+        }}
+
+        .launcher flowboxchild {{
+            margin: 0; padding: 4px; border: none; border-radius: 0;
+            background: none; box-shadow: none; outline: none;
+        }}
+
+        /* a tile: the rounded square of the tablets' bottom row */
+        .launcher-tile {{
+            min-width: 64px;
+            min-height: 64px;
+            border-radius: 12px;
+            background-color: {delos.mix(void, aqua, 0.09)};
+            box-shadow: inset 0 0 0 1px {delos.css_rgba(aqua, 0.3)};
+        }}
+        .launcher-tile.small {{ min-width: 44px; min-height: 44px; border-radius: 8px; }}
+        .launcher-name {{ margin-top: 8px; font-size: 13px; color: {text_dim}; }}
+        /* icons keep their full colour only where the selection is */
+        .launcher-item image {{ filter: saturate(0.5) brightness(0.9); }}
+        .launcher-item.selected image {{ filter: none; }}
+        .launcher-item.selected .launcher-tile {{
+            background-color: {delos.mix(void, aqua, 0.24)};
+            box-shadow: inset 0 0 0 1px {aqua_hi}, 0 0 16px {delos.css_rgba(aqua, 0.45)};
+        }}
+        .launcher-item.selected .launcher-name {{ color: {aqua_hi}; }}
+
+        /* a window's card: a hairline box with a strong left edge */
+        .launcher-card {{
+            padding: 10px 12px;
+            background-color: {delos.css_rgba(aqua, 0.035)};
+            box-shadow: inset 0 0 0 1px {delos.css_rgba(aqua, 0.14)},
+                        inset 2px 0 0 {delos.css_rgba(aqua, 0.5)};
+        }}
+        .launcher-item.selected .launcher-card {{
+            background-color: {delos.css_rgba(aqua, 0.14)};
+            box-shadow: inset 0 0 0 1px {aqua}, inset 2px 0 0 {aqua_hi},
+                        0 0 14px {delos.css_rgba(aqua, 0.25)};
+        }}
+        .launcher-title {{ font-size: 14px; }}
+        .launcher-item.selected .launcher-title {{ color: {aqua_hi}; }}
+        .launcher-meta, .launcher-tag {{
+            font-family: "Share Tech Mono", "JetBrainsMono Nerd Font", monospace;
+            font-size: 12px;
+            color: {text_faint};
+        }}
+        .launcher-tag {{ color: {aqua}; }}
+        .launcher-none {{ margin: 28px 0 12px 2px; color: {text_faint}; letter-spacing: 0.16em; }}
+
+        .launcher-foot {{
+            margin-top: 14px;
+            padding: 12px 2px 0 2px;
+            box-shadow: inset 0 1px 0 {delos.css_rgba(aqua, 0.2)};
+        }}
+        .launcher-detail {{ color: {text_dim}; }}
+        .launcher-keys {{
+            font-family: "Share Tech Mono", "JetBrainsMono Nerd Font", monospace;
+            font-size: 12px;
+            color: {text_faint};
+        }}
+    """
+    provider.load_from_string(stylesheet())
+    # Above the user's gtk.css: that file is a whole GTK theme here, and it
+    # styles text fields, scrolled areas and flow boxes. Every rule above is
+    # scoped to .launcher.
+    Gtk.StyleContext.add_provider_for_display(
+        display, provider, Gtk.STYLE_PROVIDER_PRIORITY_USER + 1)
+
+    # ---- the widgets --------------------------------------------------
+
+    def tile(item):
+        image = Gtk.Image.new_from_gicon(item.icon)
+        image.set_pixel_size(40)
+        image.set_hexpand(True)
+        face = Gtk.Box(css_classes=["launcher-tile"], halign=Gtk.Align.CENTER)
+        face.append(image)
+        name = Gtk.Label(
+            label=item.name, css_classes=["launcher-name"], justify=Gtk.Justification.CENTER,
+            wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, lines=2,
+            ellipsize=Pango.EllipsizeMode.END, width_chars=11, max_width_chars=11)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.append(face)
+        box.append(name)
+        return box
+
+    def card(item):
+        image = Gtk.Image.new_from_gicon(item.icon)
+        image.set_pixel_size(28)
+        image.set_hexpand(True)
+        face = Gtk.Box(css_classes=["launcher-tile", "small"], valign=Gtk.Align.START)
+        face.append(image)
+        title = Gtk.Label(
+            label=item.name, css_classes=["launcher-title"], xalign=0, yalign=0, vexpand=True,
+            wrap=True, wrap_mode=Pango.WrapMode.WORD_CHAR, lines=2,
+            ellipsize=Pango.EllipsizeMode.END, width_chars=18, max_width_chars=18)
+        meta = Gtk.Label(
+            label=item.meta, css_classes=["launcher-meta"], xalign=0, hexpand=True,
+            ellipsize=Pango.EllipsizeMode.END, max_width_chars=10)
+        tag = Gtk.Label(label=f"[{item.tag}]", css_classes=["launcher-tag"], xalign=1)
+        foot = Gtk.Box(spacing=8)
+        foot.append(meta)
+        foot.append(tag)
+        words = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4, hexpand=True)
+        words.append(title)
+        words.append(foot)
+        box = Gtk.Box(spacing=12, css_classes=["launcher-card"])
+        box.append(face)
+        box.append(words)
+        return box
+
+    def add(item, grid):
+        item.child = Gtk.FlowBoxChild(css_classes=["launcher-item"], focusable=False)
+        item.child.set_child(card(item) if item.section == 0 else tile(item))
+        item.child.item = item
+        grid.append(item.child)
+
+    heads, grids, blocks = [], [], []
+    # at the top of its space, at its own height: slack goes under it, not into its cards
+    sections_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, valign=Gtk.Align.START)
+    for columns in COLUMNS:
+        head = Gtk.Label(css_classes=["launcher-head"], xalign=0)
+        grid = Gtk.FlowBox(
+            homogeneous=True, min_children_per_line=columns, max_children_per_line=columns,
+            selection_mode=Gtk.SelectionMode.NONE, activate_on_single_click=True,
+            focusable=False)
+        grid.set_filter_func(lambda child: child.item.place >= 0)
+        # What shows comes first, in its order, and what is hidden after it:
+        # a tile's turn to rise goes by its position among its siblings.
+        grid.set_sort_func(lambda one, other: (
+            (one.item.place if one.item.place >= 0 else 1_000_000)
+            - (other.item.place if other.item.place >= 0 else 1_000_000)))
+        grid.connect("child-activated", lambda _grid, child: activate(child.item))
+        block = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        block.append(head)
+        block.append(grid)
+        sections_box.append(block)
+        heads.append(head)
+        grids.append(grid)
+        blocks.append(block)
+    none = Gtk.Label(label="NO MATCH", css_classes=["launcher-none"], xalign=0, visible=False)
+    sections_box.append(none)
+
+    scroller = Gtk.ScrolledWindow(
+        child=sections_box, hscrollbar_policy=Gtk.PolicyType.NEVER,
+        propagate_natural_height=True, max_content_height=1000, focusable=False, vexpand=True)
+
+    query = Gtk.Text(placeholder_text="windows, apps, actions", hexpand=True)
+    query_row = Gtk.Box(css_classes=["launcher-query"])
+    query_row.append(Gtk.Label(label="›", css_classes=["launcher-prompt"]))
+    query_row.append(query)
+
+    # under the board: what the selected tile is, and the keys
+    detail = Gtk.Label(
+        css_classes=["launcher-detail"], xalign=0, hexpand=True,
+        ellipsize=Pango.EllipsizeMode.END, max_width_chars=20)
+    foot = Gtk.Box(css_classes=["launcher-foot"], spacing=24)
+    foot.append(detail)
+    foot.append(Gtk.Label(
+        label="\u21b5 OPEN    \u21e5 NEXT    ESC CLOSE", css_classes=["launcher-keys"], xalign=1))
+
+    panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=["launcher"])
+    panel.set_size_request(BOARD_WIDTH, -1)
+    panel.append(query_row)
+    panel.append(scroller)
+    panel.append(foot)
+
+    # A telemetry panel on each side: this machine on the left, who is at
+    # work on the right. All three are one height, that of the tallest: the
+    # board takes up the slack between its tiles and the line at its foot, so
+    # the three frames end on one line and nothing jumps as you type.
+    side, far_side, side_shown, side_hidden = telemetry.panels(
+        palette, telemetry.Fleet(), on_open=lambda target: open_target(target))
+    side.set_size_request(TELEMETRY_WIDTH, -1)  # until a monitor has said how large (fit_monitor)
+    far_side.set_size_request(TELEMETRY_WIDTH, -1)
+
+    def on_glass(surface):
+        """Puts a pane of frosted glass behind a surface, as a widget of its own. Returns (both, the glass).
+
+        GTK makes a widget's backdrop blur again whenever anything inside
+        that widget is redrawn: 8 to 13 ms a frame for these panels, against
+        under 4 ms without (measured on the 240 Hz display). An empty widget
+        behind the panel is never redrawn, so its blur is made once.
+        """
+        glass = Gtk.Box(css_classes=["delos-glass"])
+        both = Gtk.Overlay(child=glass)
+        both.add_overlay(surface)
+        both.set_measure_overlay(surface, True)
+        return both, glass
+
+    (board, board_glass), (host, host_glass), (fleet, fleet_glass) = (
+        on_glass(surface) for surface in (panel, side, far_side))
+    glasses = (board_glass, host_glass, fleet_glass)
+    Unroll = delos.unroll_class()
+    board, host, fleet = (Unroll(surface, aqua_hi, lambda: STRIP) for surface in (board, host, fleet))
+    row = Gtk.Box(spacing=GAP)
+    row.append(host)
+    row.append(board)
+    row.append(fleet)
+
+    window = Gtk.Window(child=row, resizable=False)
+    window.remove_css_class("background")  # the theme paints that class opaque
+    LayerShell.init_for_window(window)
+    LayerShell.set_namespace(window, NAME)
+    LayerShell.set_layer(window, LayerShell.Layer.OVERLAY)
+    LayerShell.set_anchor(window, LayerShell.Edge.TOP, True)
+    LayerShell.set_margin(window, LayerShell.Edge.TOP, TOP_MARGIN)
+    LayerShell.set_keyboard_mode(window, LayerShell.KeyboardMode.EXCLUSIVE)
+
+    # ---- what is showing, and the selection ------------------------------
+
+    items = [[], [], []]  # per section, every item it has
+    showing = [[], [], []]  # per section, the items on the board, in order
+    at = (0, 0)  # the selection: (section, place)
+
+    def load_apps(*_):
+        for section in (1, 2):
+            grids[section].remove_all()
+            items[section] = []
+        for item in app_items():
+            items[item.section].append(item)
+            add(item, grids[item.section])
+        refresh()
+
+    def load_windows():
+        grids[0].remove_all()
+        items[0] = window_items()
+        for item in items[0]:
+            add(item, grids[0])
+
+    def launches(item):
+        return counts.get(item.target[1].partition(".desktop:")[0].removesuffix(".desktop") + ".desktop", 0)
+
+    def refresh(*_):
+        """Decides what shows for the query, lays it out and selects the best."""
+        nonlocal at
+        typed = query.get_text().strip()
+        best = None
+        for section in range(3):
+            if typed:
+                scored = [(match_score(typed, item.name, item.extra), item) for item in items[section]]
+                found = sorted(
+                    ((score, launches(item), n) for n, (score, item) in enumerate(scored) if score > 0),
+                    key=lambda found: (-found[0], -found[1], found[2]))
+                shown = [items[section][n] for _, _, n in found]
+                if found and (best is None or found[0][0] > best[0]):
+                    best = (found[0][0], section)
+            else:
+                shown = [item for item in items[section] if item.idle]
+                if section:
+                    # stable sort: the most launched first, the rest in name order
+                    shown.sort(key=lambda item: item.name.lower())
+                    shown.sort(key=launches, reverse=True)
+                if section == 1 and any(launches(item) for item in shown):
+                    # the apps in use, not the head of the alphabet
+                    shown = [item for item in shown if launches(item)]
+            if section == 1:
+                shown = shown[:FOUND_APPS if typed else IDLE_APPS]
+            for item in items[section]:
+                item.place = -1
+            for place, item in enumerate(shown):
+                item.place = place
+            showing[section] = shown
+            grids[section].invalidate_filter()
+            grids[section].invalidate_sort()
+            blocks[section].set_visible(bool(shown))
+            heads[section].set_markup(
+                f'<span foreground="{aqua}">■</span>  {SECTIONS[section].upper()}  '
+                f'<span foreground="{aqua}">[</span>{len(shown)}<span foreground="{aqua}">]</span>')
+        none.set_visible(not any(showing))
+        first = next((section for section in range(3) if showing[section]), 0)
+        select((best[1] if best else first, 0))
+
+    def selected():
+        section, place = at
+        return showing[section][place] if place < len(showing[section]) else None
+
+    def select(where):
+        nonlocal at
+        old = selected()
+        if old:
+            old.child.remove_css_class("selected")
+        at = where
+        new = selected()
+        if new:
+            new.child.add_css_class("selected")
+            GLib.idle_add(reveal, new.child)
+        # a small filled square leads every label
+        about = GLib.markup_escape_text(new.detail or new.name) if new else ""
+        detail.set_markup(f'<span foreground="{aqua}">\u25a0</span>  {about}' if new else "")
+
+    def reveal(child):
+        """Scrolls so that the selected tile is on the board."""
+        found, bounds = child.compute_bounds(sections_box)
+        if found:
+            scroll = scroller.get_vadjustment()
+            top, bottom = bounds.get_y(), bounds.get_y() + bounds.get_height()
+            if top < scroll.get_value():
+                scroll.set_value(max(top - 40, 0))
+            elif bottom > scroll.get_value() + scroll.get_page_size():
+                scroll.set_value(bottom - scroll.get_page_size())
+        return GLib.SOURCE_REMOVE
+
+    # ---- opening, closing, acting ----------------------------------------
+
+    def spawn(argv):
+        try:
+            GLib.spawn_async(argv, flags=GLib.SpawnFlags.SEARCH_PATH)
+        except GLib.Error as error:
+            print(f"launcher: {argv[0]}: {error.message}", file=sys.stderr)
+
+    def open_target(target):
+        """Goes where something on a telemetry panel leads, and puts the board away.
+
+        ("url", an address): a ticket or a workspace, opened in the browser.
+        ("session", a process): a Claude session here, brought to the front:
+        its tmux pane shown in its terminal, and that terminal's window given
+        the focus (goto_session.py).
+        """
+        nonlocal after_close
+        kind, where = target
+        if kind == "url":
+            spawn(["xdg-open", where])
+        elif kind == "session":
+            address, start, said = goto_session.go(where)
+            print(f"launcher: {said}", file=sys.stderr, flush=True)
+            if start:
+                spawn(start)
+            elif address:
+                # once the board has let go of the keyboard
+                after_close = lambda: spawn(  # noqa: E731
+                    ["hyprctl", "dispatch", f'hl.dsp.focus({{ window = "address:{address}" }})'])
+        hide()
+
+    opened_at = 0.0
+    closing_timer = 0
+    after_close = None  # what to do once the board is off the screen
+
+    frosting = 0
+
+    def frost():
+        """Everything stands: the glass frosts over.
+
+        Frosting is one slow frame (about 10 ms), which is why it waits until nothing moves.
+        """
+        nonlocal frosting
+        frosting = 0
+        for glass in glasses:
+            glass.add_css_class("settled")
+        return GLib.SOURCE_REMOVE
+
+    def closed():
+        nonlocal closing_timer, after_close
+        closing_timer = 0
+        window.set_visible(False)
+        side_hidden()
+        query.set_text("")
+        if after_close:
+            after_close()
+            after_close = None
+        return GLib.SOURCE_REMOVE
+
+    def hide():
+        nonlocal closing_timer, frosting
+        if not window.get_visible() or closing_timer:
+            return
+        if frosting:
+            GLib.source_remove(frosting)
+            frosting = 0
+        for glass in glasses:
+            glass.remove_css_class("settled")
+        board.close(ROLL_UP_MS)
+        host.retract("left", ROLL_UP_MS)
+        fleet.retract("right", ROLL_UP_MS)
+        closing_timer = GLib.timeout_add(int(CLOSE_MS), closed)
+
+    def show(typed=""):
+        nonlocal opened_at, closing_timer, frosting
+        if closing_timer:
+            GLib.source_remove(closing_timer)
+            closed()
+        if window.get_visible():
+            query.set_text(typed)
+            query.set_position(-1)
+            return
+        spawn(["pkill", "-x", "wofi"])  # one menu at a time, whichever kind
+        load_windows()
+        if query.get_text() == typed:
+            refresh()
+        else:
+            query.set_text(typed)  # refreshes through its "changed"
+        scroller.get_vadjustment().set_value(0)
+        fit_monitor()
+        # the instruments start once the strips have stood a moment
+        side_shown(PANEL_DELAY_MS + PANEL_GROW_MS + 20 * MOTION, PANEL_TEMPO, sizes[0])
+        board.open(0, HOLD_MS, UNROLL_MS)
+        host.emerge("left", PANEL_DELAY_MS, PANEL_GROW_MS, PANEL_TRACE_MS)
+        fleet.emerge("right", PANEL_DELAY_MS, PANEL_GROW_MS, PANEL_TRACE_MS)
+        window.set_visible(True)
+        query.grab_focus()
+        query.set_position(-1)
+        opened_at = time.monotonic()
+        frosting = GLib.timeout_add(int(OPEN_MS + 30 * MOTION), frost)
+
+    def fit_monitor():
+        """Fits the board to the monitor it is about to open on.
+
+        Its type and its telemetry panels are sized for that monitor's pixels
+        (sizes_for). The right panel is dropped, then the left one too, where
+        the monitor is too narrow for them.
+        """
+        nonlocal sizes
+        width, wanted = 100000, sizes
+        try:
+            reply = subprocess.run(
+                ["hyprctl", "monitors", "-j"], capture_output=True, text=True, timeout=2, check=True)
+            for monitor in json.loads(reply.stdout):
+                if monitor.get("focused"):
+                    width = monitor["width"] / (monitor.get("scale") or 1)
+                    wanted = sizes_for(monitor)
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+            pass
+        if wanted != sizes:
+            sizes = wanted
+            provider.load_from_string(stylesheet())
+            side.set_size_request(round(TELEMETRY_WIDTH * sizes[0]), -1)
+            far_side.set_size_request(round(TELEMETRY_WIDTH * sizes[0]), -1)
+        panel_wide = round(TELEMETRY_WIDTH * sizes[0]) + GAP
+        room = width - BOARD_WIDTH - 40
+        fleet.set_visible(room >= 2 * panel_wide)
+        host.set_visible(room >= panel_wide)
+
+    def activate(item):
+        nonlocal after_close
+        if item is None:
+            return
+        kind, target = item.target
+        if kind == "window":
+            focus = ["hyprctl", "dispatch", f'hl.dsp.focus({{ window = "address:{target}" }})']
+            if window.get_visible():
+                # once the board has let go of the keyboard
+                after_close = lambda: spawn(focus)  # noqa: E731
+            else:
+                spawn(focus)
+        else:
+            path = target.partition(".desktop:")[0].removesuffix(".desktop") + ".desktop"
+            counts[path] = counts.get(path, 0) + 1
+            try:
+                os.makedirs(CACHE_HOME, exist_ok=True)
+                with open(COUNTS_FILE, "w", encoding="utf-8") as file:
+                    json.dump(counts, file, indent=1)
+            except OSError:
+                pass
+            spawn(["uwsm-app", "--", target])
+        hide()
+
+    keys = {
+        Gdk.KEY_Down: "down", Gdk.KEY_Up: "up", Gdk.KEY_Left: "left", Gdk.KEY_Right: "right",
+        Gdk.KEY_Tab: "next", Gdk.KEY_ISO_Left_Tab: "prev",
+    }
+    control_keys = {Gdk.KEY_n: "next", Gdk.KEY_p: "prev"}
+
+    def on_key(_controller, key, _code, state):
+        control = state & Gdk.ModifierType.CONTROL_MASK
+        if key == Gdk.KEY_Escape or (control and key == Gdk.KEY_c):
+            hide()
+        elif key in (Gdk.KEY_Return, Gdk.KEY_KP_Enter):
+            activate(selected())
+        elif (control_keys if control else keys).get(key):
+            move = (control_keys if control else keys)[key]
+            select(step([len(shown) for shown in showing], at, move))
+        else:
+            return False  # typing: the query line takes it
+        return True
+
+    def on_click(_gesture, _presses, x, y):
+        # beside the panels, on the bare part of the window
+        if row.pick(x, y, Gtk.PickFlags.DEFAULT) in (row, None):
+            hide()
+
+    click = Gtk.GestureClick()
+    click.connect("pressed", on_click)
+    row.add_controller(click)
+
+    key_controller = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
+    key_controller.connect("key-pressed", on_key)
+    window.add_controller(key_controller)
+    query.connect("changed", refresh)
+
+    def handle(message):
+        command, _, typed = message.decode("utf-8", "replace").partition("\0")
+        if command == "show":
+            show(typed)
+        elif command == "open":
+            if not window.get_visible():
+                load_windows()
+                query.set_text(typed)
+                activate(selected())
+                query.set_text("")
+        elif window.get_visible() and not closing_timer:
+            if time.monotonic() - opened_at >= DOUBLE_TAP_SECONDS:
+                hide()
+        else:
+            show()
+
+    def on_message(_fd, _condition):
+        for message in delos.messages(sock):
+            handle(message)
+        return GLib.SOURCE_CONTINUE
+
+    load_apps()
+    Gio.AppInfoMonitor.get().connect("changed", load_apps)
+    GLib.io_add_watch(sock.fileno(), GLib.PRIORITY_DEFAULT, GLib.IO_IN, on_message)
+    if first_message:
+        handle(first_message)
+    GLib.MainLoop().run()
+    return 0
+
+
+def main(argv):
+    command = argv[1:] or ["show"]
+    if command[0] == "daemon" and len(command) == 1:
+        return run_daemon(None)
+    if command[0] == "open" and len(command) == 2 and command[1].strip():
+        if not delos.send(NAME, b"open\0" + command[1].encode()):
+            return run_daemon(b"open\0" + command[1].encode())
+        return 0
+    if command[0] == "show" and len(command) <= 2:
+        message = b"show\0" + command[1].encode() if len(command) == 2 else b"toggle"
+        if not delos.send(NAME, message):
+            # No board process yet: become it, and open.
+            return run_daemon(message)
+        return 0
+    print(__doc__.strip(), file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

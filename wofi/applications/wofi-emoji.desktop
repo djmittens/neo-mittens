@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Emoji picker
+Comment=Pick an emoji; it is copied and typed
+Exec=sh -c "exec ~/.config/wofi/emoji.sh"
+Icon=preferences-desktop-emoticons
+Keywords=emoji;smiley;symbol;
+Terminal=false
+Categories=Utility;

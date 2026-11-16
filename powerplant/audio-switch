@@ -8,6 +8,7 @@
 #   audio-switch next       # cycle to the next sink (all of them)
 #   audio-switch prev       # cycle to the previous sink (all of them)
 #   audio-switch list       # print "name<TAB>label" in menu order
+#   audio-switch current    # print the label of the current output
 #
 # Existing playback streams are moved to the new sink so audio follows
 # immediately instead of only applying to newly started applications.
@@ -274,6 +275,19 @@ cycle() {
   set_sink "${names[$next]}" "${descs[$next]}"
 }
 
+# Prints the label of the default sink: its favorite label, or PipeWire's
+# description for any other sink (also the ones the picker leaves out).
+# volume-osd shows this next to the volume.
+current() {
+  local sink
+  sink="$(pactl get-default-sink)"
+  if ! fav_label "$sink"; then
+    pactl -f json list sinks |
+      jq -j --arg sink "$sink" '.[] | select(.name == $sink) | .description'
+  fi
+  echo
+}
+
 menu() {
   local current menu_input choice name desc
   current="$(pactl get-default-sink 2>/dev/null || echo '')"
@@ -293,7 +307,7 @@ menu() {
 
   if have wofi; then
     choice="$(printf '%s\n' "$menu_input" |
-      wofi --dmenu --prompt "Audio Output" --insensitive --width 600)" || exit 0
+      wofi-menu --dmenu --prompt "AUDIO OUTPUT" --insensitive --width 600)" || exit 0
   elif have rofi; then
     choice="$(printf '%s\n' "$menu_input" |
       rofi -dmenu -i -p "Audio Output")" || exit 0
@@ -320,5 +334,6 @@ case "${1:-menu}" in
   next) cycle next ;;
   prev) cycle prev ;;
   list) list_display ;;
-  *) die "unknown command: $1 (expected menu|toggle|next|prev|list)" ;;
+  current) current ;;
+  *) die "unknown command: $1 (expected menu|toggle|next|prev|list|current)" ;;
 esac

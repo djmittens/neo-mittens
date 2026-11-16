@@ -132,7 +132,9 @@ hl.workspace_rule({ workspace = "3", monitor = ultrawide })
 -- with the session; outside it, the tmux server survives a compositor crash.
 local terminal    = "uwsm-app -s app.slice -- ghostty"
 local fileManager = "uwsm-app -- thunar"
-local menu        = [[D=$(wofi --show drun --define=drun-print_desktop_file=true) && uwsm-app -- "$(echo "$D" | sed -E 's/(\.desktop) /\1:/')"]]
+-- The board: open windows, apps and actions as tiles (powerplant/launcher).
+-- Pressing its key again closes it instead of opening a second one.
+local menu        = "launcher"
 local emoji       = "~/.config/wofi/emoji.sh"
 
 
@@ -149,6 +151,10 @@ hl.on("hyprland.start", function()
     hl.exec_cmd("dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP HYPRLAND_INSTANCE_SIGNATURE")
     hl.exec_cmd("systemctl --user import-environment WAYLAND_DISPLAY XDG_CURRENT_DESKTOP")
     hl.exec_cmd("uwsm-app -- waybar")
+    -- The volume popup and the Super+R board. Their keys would start them
+    -- too; this keeps the first key press from being the slow one.
+    hl.exec_cmd("uwsm-app -- volume-osd daemon")
+    hl.exec_cmd("uwsm-app -- launcher daemon")
     hl.exec_cmd("uwsm-app -s b -- swww-slideshow")
     -- Ghostty requires -e to run a command instead of parsing it as configuration.
     -- -A attaches to "main" if it survived a compositor restart, else creates it.
@@ -366,6 +372,16 @@ for _, namespace in ipairs({ "waybar", "wofi", "notifications" }) do
     hl.layer_rule({ match = { namespace = "^" .. namespace .. "$" }, blur = true, ignore_alpha = 0.5 })
 end
 
+-- Delos things assemble instead of fading in: a wofi menu's rows flash in
+-- one after another, and the board (powerplant/launcher) and the volume
+-- popup (powerplant/volume-osd) unfold from a line. They do that themselves,
+-- so the compositor must not fade them as well. The frosted glass of those
+-- two is not set above either: GTK 4 asks for that blur itself, and Hyprland
+-- then ignores a `blur` rule for the surface.
+for _, namespace in ipairs({ "wofi", "launcher", "volume-osd" }) do
+    hl.layer_rule({ match = { namespace = "^" .. namespace .. "$" }, no_anim = true })
+end
+
 hl.config({
     dwindle = {
         preserve_split = true, -- You probably want this
@@ -539,9 +555,14 @@ bind("mouse:272", hl.dsp.window.drag(),   { mouse = true })
 bind("mouse:273", hl.dsp.window.resize(), { mouse = true })
 
 -- Laptop multimedia keys for volume and LCD brightness
-hl.bind("XF86AudioRaiseVolume",  hl.dsp.exec_cmd("wpctl set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+"), { locked = true, repeating = true })
-hl.bind("XF86AudioLowerVolume",  hl.dsp.exec_cmd("wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"),      { locked = true, repeating = true })
-hl.bind("XF86AudioMute",         hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"),     { locked = true, repeating = true })
+-- The output volume keys also pop the meter (powerplant/volume-osd). wpctl
+-- still does the work, so they keep working if the popup cannot run.
+local function output_volume(wpctl_args)
+    return hl.dsp.exec_cmd("wpctl " .. wpctl_args .. "; volume-osd show")
+end
+hl.bind("XF86AudioRaiseVolume",  output_volume("set-volume -l 1 @DEFAULT_AUDIO_SINK@ 5%+"),         { locked = true, repeating = true })
+hl.bind("XF86AudioLowerVolume",  output_volume("set-volume @DEFAULT_AUDIO_SINK@ 5%-"),              { locked = true, repeating = true })
+hl.bind("XF86AudioMute",         output_volume("set-mute @DEFAULT_AUDIO_SINK@ toggle"),             { locked = true, repeating = true })
 hl.bind("XF86AudioMicMute",      hl.dsp.exec_cmd("wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"),   { locked = true, repeating = true })
 hl.bind("XF86MonBrightnessUp",   hl.dsp.exec_cmd("brightnessctl s 10%+"),                           { locked = true, repeating = true })
 hl.bind("XF86MonBrightnessDown", hl.dsp.exec_cmd("brightnessctl s 10%-"),                           { locked = true, repeating = true })

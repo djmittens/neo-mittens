@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Screenshot screen
+Comment=The whole focused monitor, copied and saved
+Exec=grimblast --notify copysave output
+Icon=camera-photo
+Keywords=capture;grab;monitor;
+Terminal=false
+Categories=Utility;

@@ -9,7 +9,7 @@ if ! have cliphist; then
   exit 1
 fi
 
-entry=$(cliphist list | wofi --dmenu --prompt "Clipboard" --insensitive --width 800) || exit 0
+entry=$(cliphist list | wofi-menu --dmenu --prompt "CLIPBOARD" --insensitive --width 800) || exit 0
 [ -z "${entry:-}" ] && exit 0
 
 id="${entry%%$'\t'*}"

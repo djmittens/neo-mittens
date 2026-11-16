@@ -79,6 +79,7 @@ gst-plugin-pipewire
 gst-plugins-bad
 gst-plugins-good
 gst-plugins-ugly
+gtk4-layer-shell
 gvfs
 gvfs-mtp
 hypridle
@@ -138,6 +139,7 @@ playerctl
 podman
 polkit-gnome
 python-certifi
+python-gobject
 python-pipx
 qt5ct
 qt5-wayland
