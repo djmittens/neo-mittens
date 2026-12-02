@@ -4,7 +4,7 @@
 # Usage:
 #   audio-switch            # wofi picker (default)
 #   audio-switch menu       # same as above
-#   audio-switch toggle     # flip between the FAVORITES below
+#   audio-switch toggle     # cycle through the FAVORITES below
 #   audio-switch next       # cycle to the next sink (all of them)
 #   audio-switch prev       # cycle to the previous sink (all of them)
 #   audio-switch list       # print "name<TAB>label" in menu order
@@ -35,11 +35,12 @@ done
 EXCLUDE_RE='^(easyeffects_sink|auto_null)$'
 
 # Preferred outputs, as "matcher|friendly label", in toggle order.
-# `toggle` flips between these; they also sort to the top of the picker with
+# `toggle` cycles through these; they also sort to the top of the picker with
 # these labels instead of their unhelpful PipeWire descriptions.
 #
-# A matcher is either a literal sink name, or "eld:<display name prefix>" to
-# look the sink up by the connected display's EDID/ELD monitor name.
+# A matcher is a literal sink name, "eld:<display name prefix>" to look the
+# sink up by the connected display's EDID/ELD monitor name, or
+# "bt:<device address>" for a Bluetooth headset.
 #
 # Use eld: for anything behind the GPU's HDMI/DP audio. That card runs the
 # `pro-audio` profile so every HDMI PCM (hw:1,{3,7,8,9}) is exposed as its own
@@ -51,6 +52,7 @@ EXCLUDE_RE='^(easyeffects_sink|auto_null)$'
 FAVORITES=(
   "alsa_output.usb-Generic_USB_Audio-00.HiFi__Speaker__sink|Speakers"
   "eld:LG TV|TV (HDMI)"
+  "bt:B8:84:11:A6:F5:08|Shokz"
 )
 
 # Prints the monitor name from the ELD of ALSA PCM device $2 on card $1.
@@ -95,9 +97,24 @@ resolve_eld() {
   return 1
 }
 
+# Prints the sink of the Bluetooth device with address $1. Fails if it has no
+# sink, i.e. the headset is off or not connected.
+#
+# Matched by address because the sink name ends in a profile-dependent index
+# (bluez_output.<addr>.1), not something tied to the device itself.
+resolve_bt() {
+  local name
+  name="$(pactl -f json list sinks |
+    jq -r --arg addr "${1^^}" \
+      'first(.[] | select(.properties["api.bluez5.address"] == $addr) | .name) // empty')"
+  [ -n "$name" ] || return 1
+  printf '%s' "$name"
+}
+
 # FAVORITES with every matcher resolved to a concrete sink name. Entries that
-# resolve to nothing (TV powered off, so no ELD) are dropped, which is what we
-# want: an unresolvable favorite is an unavailable output.
+# resolve to nothing (TV powered off so no ELD, headset disconnected) are
+# dropped, which is what we want: an unresolvable favorite is an unavailable
+# output.
 FAV_NAMES=()
 FAV_LABELS=()
 resolve_favorites() {
@@ -108,6 +125,9 @@ resolve_favorites() {
     case "$matcher" in
       eld:*)
         name="$(resolve_eld "${matcher#eld:}")" || continue
+        ;;
+      bt:*)
+        name="$(resolve_bt "${matcher#bt:}")" || continue
         ;;
       *)
         name="$matcher"
