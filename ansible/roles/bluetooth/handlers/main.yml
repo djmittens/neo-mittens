@@ -1,0 +1,23 @@
+---
+# bluetoothd reads main.conf only at startup. Handlers run in the order
+# listed here, so the restart comes before the reconnect.
+
+- name: restart bluetooth
+  ansible.builtin.systemd:
+    name: bluetooth
+    state: restarted
+  become: true
+  notify: reconnect bluetooth devices
+
+# Lines look like "Device B8:84:11:A6:F5:08 OpenRun Air 2 by Shokz".
+# Runs as the user: bluetoothctl needs no root to connect a paired device.
+- name: reconnect bluetooth devices
+  ansible.builtin.command: bluetoothctl --timeout 15 connect {{ item.split()[1] }}
+  loop: "{{ bluetooth_connected.stdout_lines | select('match', '^Device ') | list }}"
+  loop_control:
+    label: "{{ item }}"
+  register: bluetooth_reconnect
+  until: bluetooth_reconnect.rc == 0
+  retries: 3
+  delay: 3
+  failed_when: false

@@ -39,6 +39,8 @@
       tags: [kernel, system]
     - role: gamemode
       tags: [gamemode, system]
+    - role: bluetooth
+      tags: [bluetooth, system]
     - role: gamewatcher
       tags: [gamewatcher, user]
     - role: bnetswitch

@@ -17,6 +17,7 @@ ansible/
     ├── system_packages/      # pacman + AUR
     ├── gaming_kernel/        # /etc/kernel/cmdline + nvidia-perf.conf
     ├── gamemode/             # gamemode.ini + polkit rule + group
+    ├── bluetooth/            # BlueZ reconnect policy (headset out of range)
     ├── gamewatcher/          # user service + scripts
     └── bnetswitch/           # cargo build + symlink
 ```
@@ -68,8 +69,9 @@ ansible-playbook site.yml --ask-become-pass --diff
 |---|---|
 | `packages` | pacman + AUR install |
 | `kernel` | cmdline + nvidia modprobe + initramfs regen |
-| `system` | kernel + gamemode (root-side stuff) |
+| `system` | kernel + gamemode + bluetooth (root-side stuff) |
 | `gamemode` | gamemode.ini + polkit + group |
+| `bluetooth` | BlueZ reconnect policy; restarts bluetoothd and reconnects what was connected |
 | `gamewatcher` | user service + scripts |
 | `bnetswitch` | cargo build + symlink |
 | `user` | gamewatcher + bnetswitch (user-side stuff) |
