@@ -120,46 +120,50 @@ pub fn find_umu_run() -> Option<PathBuf> {
     }
 }
 
-/// Locate a Proton-bundled `wine64` binary, preferring the most recent
-/// GE-Proton install. We pick the lexicographically-last entry under
-/// `~/.local/share/Steam/compatibilitytools.d/` whose name starts with
-/// "GE-Proton" — version numbers are zero-padded enough that this gets
-/// the latest in practice ("GE-Proton10-34" sorts after "GE-Proton9-x").
+/// Locate a Proton-bundled 64-bit wine binary, preferring the most recent
+/// GE-Proton install under `~/.local/share/Steam/compatibilitytools.d/`.
 ///
-/// Returns the path to `<proton-root>/files/bin/wine64` if found.
+/// Returns the path to `<proton-root>/files/bin/wine64` (or `wine` on
+/// GE-Proton 11+, see `newest_proton_wine`) if found.
 ///
 /// We prefer Proton's wine64 over system wine because Proton bundles
 /// DXVK/VKD3D and various Wine patches that improve game compatibility
 /// considerably.
 pub fn find_proton_wine64() -> Option<PathBuf> {
-    let compat_root = dirs::data_dir()?
-        .join("Steam")
-        .join("compatibilitytools.d");
-    if !compat_root.is_dir() {
-        return None;
-    }
+    newest_proton_wine(
+        &dirs::data_dir()?
+            .join("Steam")
+            .join("compatibilitytools.d"),
+    )
+}
 
-    let mut ge_proton_dirs: Vec<PathBuf> = std::fs::read_dir(&compat_root)
+/// The wine binary of the highest-versioned `GE-Proton*` directory in
+/// `compat_root` that has one.
+///
+/// GE-Proton 11 dropped `wine64`; its `wine` is the 64-bit binary. Up to
+/// GE-Proton 10 `wine` is the 32-bit loader, so `wine64` is tried first.
+fn newest_proton_wine(compat_root: &Path) -> Option<PathBuf> {
+    let mut builds: Vec<((u32, u32), PathBuf)> = std::fs::read_dir(compat_root)
         .ok()?
         .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| {
-            p.is_dir()
-                && p.file_name()
-                    .and_then(|n| n.to_str())
-                    .map(|n| n.starts_with("GE-Proton"))
-                    .unwrap_or(false)
-        })
+        .filter_map(|e| Some((ge_proton_version(e.file_name().to_str()?)?, e.path())))
         .collect();
-    ge_proton_dirs.sort();
+    builds.sort();
 
-    for proton_root in ge_proton_dirs.iter().rev() {
-        let wine64 = proton_root.join("files").join("bin").join("wine64");
-        if wine64.is_file() {
-            return Some(wine64);
-        }
-    }
-    None
+    builds.iter().rev().find_map(|(_, root)| {
+        let bin = root.join("files").join("bin");
+        ["wine64", "wine"]
+            .iter()
+            .map(|name| bin.join(name))
+            .find(|path| path.is_file())
+    })
+}
+
+/// `GE-Proton11-18-x86_64` -> `(11, 18)`. Compared as numbers because as
+/// text "11-9" sorts after "11-18".
+fn ge_proton_version(dir_name: &str) -> Option<(u32, u32)> {
+    let mut parts = dir_name.strip_prefix("GE-Proton")?.split('-');
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
 }
 
 /// Build the `WINEDLLOVERRIDES` value that enables DXVK + VKD3D for a
@@ -368,4 +372,40 @@ pub fn add_proton_runtime_env(env: &mut BTreeMap<String, String>) {
     //   WINE_FULLSCREEN_FSR=*
     //     We render at native res; FSR is upscaling and adds a post-process
     //     pass = +0.5 to 1ms latency. Off.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn newest_proton_wine_compares_versions_as_numbers() {
+        let root = std::env::temp_dir().join(format!("bnet-proton-test-{}", std::process::id()));
+        let add = |build: &str, binaries: &[&str]| {
+            let bin = root.join(build).join("files").join("bin");
+            std::fs::create_dir_all(&bin).unwrap();
+            for name in binaries {
+                std::fs::write(bin.join(name), "").unwrap();
+            }
+        };
+        let newest = || {
+            let path = newest_proton_wine(&root)?;
+            Some(path.strip_prefix(&root).unwrap().to_str()?.to_string())
+        };
+
+        assert_eq!(newest(), None);
+
+        add("GE-Proton9-27", &["wine", "wine64"]);
+        add("GE-Proton10-34", &["wine", "wine64"]);
+        assert_eq!(newest().unwrap(), "GE-Proton10-34/files/bin/wine64");
+
+        add("GE-Proton11-9-x86_64", &["wine"]);
+        add("GE-Proton11-18-x86_64", &["wine"]);
+        // Neither of these is a usable build: no wine yet, not a version.
+        add("GE-Proton11-19-x86_64", &[]);
+        add("Proton-GE-Latest", &["wine"]);
+        assert_eq!(newest().unwrap(), "GE-Proton11-18-x86_64/files/bin/wine");
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
