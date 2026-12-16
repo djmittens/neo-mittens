@@ -47,3 +47,19 @@
     state: link
     force: true
   when: cargo_stat.stat.exists
+
+# Overwatch on the Super+R board: `bnetswitch launch` in a scope of its own,
+# away from the terminal tab memory cap.
+- name: Ensure ~/.local/share/applications exists
+  ansible.builtin.file:
+    path: "{{ target_home }}/.local/share/applications"
+    state: directory
+    mode: "0755"
+  when: cargo_stat.stat.exists
+
+- name: Link the Overwatch desktop entry
+  ansible.builtin.file:
+    src: "{{ neo_mittens_root }}/bnetswitch/overwatch.desktop"
+    dest: "{{ target_home }}/.local/share/applications/overwatch.desktop"
+    state: link
+  when: cargo_stat.stat.exists

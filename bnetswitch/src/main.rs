@@ -1702,11 +1702,137 @@ impl App {
     }
 }
 
+/// The Battle.net installs on this machine, the configured `wine_prefix`
+/// first when it holds one. The TUI and `launch` both use the first.
+fn find_installs(app_config: &AppConfig) -> Vec<BnetInstall> {
+    let mut installs = config::detect_installations();
+    if let Some(ref prefix_str) = app_config.wine_prefix {
+        let prefix = std::path::PathBuf::from(prefix_str);
+        if prefix.is_dir() {
+            if let Some(config_path) = find_config_manual(&prefix) {
+                let exe_path = find_exe_manual(&prefix);
+                installs.insert(
+                    0,
+                    BnetInstall {
+                        prefix,
+                        config_path,
+                        exe_path,
+                    },
+                );
+            }
+        }
+    }
+    installs
+}
+
+/// Says `body` on stderr and, since `launch` usually runs from the Super+R
+/// board with no terminal to read, as a desktop notification too.
+fn tell(body: &str) {
+    eprintln!("{}", body);
+    let _ = std::process::Command::new("notify-send")
+        .args(["--app-name=bnetswitch", "Overwatch", body])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+/// `bnetswitch launch`: what the TUI's `o` does for the active account
+/// (the one Battle.net logs into), without the TUI.
+///
+/// Meant for the Super+R board's Overwatch entry. The board starts every
+/// app in a systemd scope of its own, so the game is no longer held to the
+/// memory cap of the terminal tab bnetswitch was run from. The Battle.net
+/// this starts holds the cap of wherever it was started; a Battle.net that
+/// is already open keeps its own, and on the cold path it is the one that
+/// starts Overwatch.
+fn run_launch() -> Result<()> {
+    if switcher::is_game_running() {
+        tell(&match memory_cap_of("Overwatch.exe") {
+            Some(cap) => format!(
+                "Overwatch is already running, held to the {} GiB memory cap of the terminal it was started from. \
+                 Quit it and Battle.net, then launch from Super+R to lift it.",
+                cap >> 30
+            ),
+            None => "Overwatch is already running.".to_string(),
+        });
+        return Ok(());
+    }
+    // On the cold path the Battle.net already open starts Overwatch, in its
+    // own cgroup, so the game would inherit any cap that cgroup has.
+    let bnet_cap = memory_cap_of("Battle.net.exe");
+    let app_config = AppConfig::load()?;
+    let Some(install) = find_installs(&app_config).into_iter().next() else {
+        tell("No Battle.net installation found. Run bnetswitch in a terminal for where it looked.");
+        std::process::exit(1);
+    };
+    let accounts = config::read_saved_accounts(&install.config_path)?;
+    let Some(email) = accounts.first() else {
+        tell("Battle.net has no saved account. Log in once with Remember Password checked.");
+        std::process::exit(1);
+    };
+    let name = app_config.display_name(email);
+    if app_config.is_banned(email) {
+        tell(&format!(
+            "{} is marked BANNED, so not launching. Switch account or unmark it in bnetswitch.",
+            name
+        ));
+        std::process::exit(1);
+    }
+    match switcher::launch_overwatch(
+        &install,
+        app_config.use_lutris,
+        app_config.warm_launch_ttl_secs,
+    ) {
+        Ok(switcher::LaunchOutcome::Warm) => {
+            tell(&format!("Launching Overwatch for {}.", name));
+            Ok(())
+        }
+        Ok(switcher::LaunchOutcome::Cold) => {
+            let mut body = format!("Opening Battle.net to Overwatch for {}: click Play.", name);
+            if let Some(cap) = bnet_cap {
+                body.push_str(&format!(
+                    " Battle.net was started from a terminal, so Overwatch will be held to its {} GiB \
+                     memory cap; quit Battle.net and launch again to lift it.",
+                    cap >> 30
+                ));
+            }
+            tell(&body);
+            Ok(())
+        }
+        Err(e) => {
+            tell(&format!("Overwatch launch failed: {}", e));
+            std::process::exit(1);
+        }
+    }
+}
+
+/// The memory cap, in bytes, on the cgroup of the first process whose
+/// command line matches `pattern` (pgrep -f). None when nothing matches or
+/// that cgroup has no cap of its own (memory.max reads "max").
+fn memory_cap_of(pattern: &str) -> Option<u64> {
+    let out = std::process::Command::new("pgrep")
+        .args(["-f", pattern])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let pid = String::from_utf8_lossy(&out.stdout).lines().next()?.trim().to_owned();
+    let cgroup = std::fs::read_to_string(format!("/proc/{pid}/cgroup")).ok()?;
+    let path = cgroup.lines().find_map(|line| line.strip_prefix("0::"))?;
+    std::fs::read_to_string(format!("/sys/fs/cgroup{path}/memory.max"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
 fn print_usage() {
     eprintln!("bnetswitch - Battle.net account switcher for Linux");
     eprintln!();
     eprintln!("USAGE:");
     eprintln!("    bnetswitch                       Run interactive TUI");
+    eprintln!("    bnetswitch launch                Launch Overwatch on the active account, no TUI");
     eprintln!("    bnetswitch import-tcno <PATH>    Import BattleTags from TCNO");
     eprintln!("    bnetswitch term-info             Show terminal/image detection");
     eprintln!("    bnetswitch --help                Show this help");
@@ -2093,6 +2219,9 @@ fn main() -> Result<()> {
             let verbose = args.iter().any(|a| a == "-v" || a == "--verbose");
             return run_lfg_backtest(path, verbose);
         }
+        Some("launch") => {
+            return run_launch();
+        }
         Some(other) if other.starts_with("-") => {
             eprintln!("Unknown flag: {}", other);
             print_usage();
@@ -2118,26 +2247,7 @@ fn main() -> Result<()> {
     // Load our app config
     let mut app_config = AppConfig::load()?;
 
-    // Detect installations
-    let mut installs = config::detect_installations();
-
-    // If a prefix is manually configured, try that first
-    if let Some(ref prefix_str) = app_config.wine_prefix {
-        let prefix = std::path::PathBuf::from(prefix_str);
-        if prefix.is_dir() {
-            if let Some(config_path) = find_config_manual(&prefix) {
-                let exe_path = find_exe_manual(&prefix);
-                installs.insert(
-                    0,
-                    BnetInstall {
-                        prefix,
-                        config_path,
-                        exe_path,
-                    },
-                );
-            }
-        }
-    }
+    let installs = find_installs(&app_config);
 
     if installs.is_empty() {
         eprintln!("No Battle.net installation found!");

@@ -57,6 +57,21 @@ Accounts marked **banned** are shown in red with strikethrough and a
 `(BANNED)` tag; bnetswitch refuses to launch Overwatch for them and asks for
 confirmation before switching into one.
 
+## Launching from Super+R
+
+`bnetswitch launch` does what `o` does in the TUI, for the active account (the
+one Battle.net logs into), with no TUI. It tells you how it went with a desktop
+notification. The `Overwatch` entry on the Super+R board runs it
+(`overwatch.desktop`; the ansible bnetswitch role links it into
+`~/.local/share/applications`).
+
+The board starts each app in its own systemd scope. Started from there,
+Overwatch isn't held to the 24G memory cap that each Ghostty tab has (see
+`~/.config/systemd/user/app-ghostty-surface-transient-.scope.d/`). Run from the
+TUI in a terminal, or through a Battle.net that a terminal started, the game is
+held to that cap and is OOM-killed at about 24 GB. `launch` says so in its
+notification when that applies.
+
 ## Discord voice companion
 
 With the bnetswitch LFG userscript **v0.13.3+** running in Discord web,
