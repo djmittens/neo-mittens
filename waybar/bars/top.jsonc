@@ -1,379 +1,227 @@
 {
+  // The bar as two Delos panels, one question each (DESIGN.md §5.1), each as
+  // long as what it holds (§5.4); the window between them is clear glass.
+  //   top     where am I        the ten workspaces, as cells
+  //   bottom  what is on        output, mic, network, bluetooth, idle, as
+  //                             tiles; the time is the large figure under them
+  // style.css draws them; delos/palette.css is the colour.
   "layer": "top",
   "position": "right",
-  "margin": "5 2 5 0",
+  "width": 56,
+  "margin": "6 3 6 0",
+  "spacing": 0,
   "reload_style_on_change": true,
+
   "modules-left": [
-    "custom/updates",
     "hyprland/workspaces",
-    "hyprland/submap",
-    "group/info"
+    "hyprland/submap"
   ],
-  "hyprland/workspaces": {
-    "format": "{icon}",
-    "on-click": "activate",
-    "all-outputs": true,
-    "format-icons": {
-      "1": "一",
-      "2": "二",
-      "3": "三",
-      "4": "四",
-      "5": "五",
-      "6": "六",
-      "7": "七",
-      "8": "八",
-      "9": "九",
-      "10": "十"
-    }
-    // "format-icons": {
-    //   "1": "१",
-    //   "2": "२",
-    //   "3": "३",
-    //   "4": "४",
-    //   "5": "५",
-    //   "6": "६",
-    //   "7": "७",
-    //   "8": "८",
-    //   "9": "९",
-    //   "10": "०"
-    //   // "10": "१०"
-    // }
-  },
-  "hyprland/submap": {
-    "format": "<b>󰇘</b>",
-    "max-length": 8,
-    "tooltip": true
-  },
-  "group/info": {
-    "orientation": "inherit",
-    "drawer": {
-      "transition-duration": 500,
-      "transition-left-to-right": false
-    },
-    "modules": [
-      "custom/dmark",
-      "group/gcpu",
-      "memory",
-      "disk"
-    ]
-  },
-  "custom/dmark": {
-    "format": "",
-    "tooltip": false
-  },
-  "group/gcpu": {
-    "orientation": "inherit",
-    "modules": [
-      "custom/cpu-icon",
-      "custom/cputemp",
-      "cpu"
-    ]
-  },
-  "custom/cpu-icon": {
-    "format": "󰻠",
-    "tooltip": false
-  },
-  // "custom/cputemp": {
-  //   "format": "{}",
-  //   "exec": "~/.config/waybar/bin/cputemp",
-  //   "interval": 10,
-  //   "return-type": "json"
-  // },
-  "cpu": {
-    "format": "<b>{usage}󱉸</b>",
-    "on-click": "ghostty btop"
-  },
-  "memory": {
-    "format": "<b>  \n{:2}󱉸</b>"
-  },
-  "disk": {
-    "interval": 600,
-    "format": "<b> 󰋊 \n{percentage_used}󱉸</b>",
-    "path": "/"
-  },
   "modules-right": [
-    "custom/recorder",
     "privacy",
-    "group/brightness",
+    "tray",
     "group/sound",
     "group/connection",
-    "group/together",
-    "group/cnoti",
-    "tray",
-    "group/power"
+    "group/utils",
+    "clock"
   ],
-  "custom/recorder": {
-    "format": "{}",
-    "interval": "once",
-    "exec": "echo ''",
-    "tooltip": "false",
-    "exec-if": "pgrep 'wl-screenrec'",
-    "on-click": "recorder",
-    "signal": 4
+
+  // ---- top: where am I -------------------------------------------------------
+  // Many like things are cells (§5.8): outlined when empty, slate when windows
+  // are on it, edged bright when it is the one you are on, amber when a window
+  // there wants you. Under each number, its windows: one small box each, its
+  // kind marked inside (terminal, browser, chat, game, media; a plain box for
+  // the rest), and two or more of a kind as one box with their count. The
+  // boxes are Delos Icons glyphs, so this is all waybar's own module: no
+  // helper runs. Rules match the window class only, so waybar does not have
+  // to follow title changes.
+
+  "hyprland/workspaces": {
+    "format": "{icon}\n{windows}",
+    "on-click": "activate",
+    "all-outputs": true,
+    // "id": [] keeps that workspace on every monitor ("*": 10 would number
+    // the second monitor's ten 11 to 20).
+    "persistent-workspaces": {
+      "1": [], "2": [], "3": [], "4": [], "5": [],
+      "6": [], "7": [], "8": [], "9": [], "10": []
+    },
+    "format-icons": {
+      "1": "01", "2": "02", "3": "03", "4": "04", "5": "05",
+      "6": "06", "7": "07", "8": "08", "9": "09", "10": "10"
+    },
+    "format-window-separator": "",
+    // A key is a regex run against "class<the window's class>", so it is not
+    // anchored with ^ and $ (^ after "class<" can never match).
+    "window-rewrite-default": "<span font='Delos Icons 18px'>􀀏</span>",
+    "window-rewrite": {
+      "class<(com\\.mitchellh\\.ghostty|kitty|foot|Alacritty|org\\.wezfurlong\\.wezterm)>": "<span font='Delos Icons 18px'>􀀐</span>",
+      "class<(firefox|librewolf|zen|brave-browser|chromium|google-chrome)>": "<span font='Delos Icons 18px'>􀀑</span>",
+      "class<(discord|legcord|vesktop|org\\.telegram\\.desktop|Slack|signal)>": "<span font='Delos Icons 18px'>􀀒</span>",
+      "class<(steam_app_\\d+|gamescope|.*\\.exe)>": "<span font='Delos Icons 18px'>􀀓</span>",
+      "class<(vlc|mpv|imv|org\\.gnome\\.Loupe|[Ss]potify|com\\.obsproject\\.Studio)>": "<span font='Delos Icons 18px'>􀀔</span>"
+    },
+    "window-rewrite-group-threshold": 2,
+    "window-rewrite-group-format": "{icon}<span font='Share Tech Mono 12px'>{count}</span>"
   },
+  // A submap waits on you: an amber chip, its name up the side (§3).
+  "hyprland/submap": {
+    "format": "{}",
+    "rotate": 270,
+    "max-length": 12,
+    "tooltip": false
+  },
+
+  // ---- bottom: what is on ----------------------------------------------------
+  // Each control is a tile (the volume popup's): an outline icon in a square,
+  // aqua while live, grey when off, red and hatched when broken, amber when it
+  // restricts something.
+
+  // Something is sharing the screen: the one thing filled in amber.
   "privacy": {
     "orientation": "vertical",
     "icon-spacing": 4,
-    "icon-size": 14,
+    "icon-size": 16,
     "transition-duration": 250,
     "modules": [
-      {
-        "type": "screenshare",
-        "tooltip": true,
-        "tooltip-icon-size": 24
-      }
-    ]
-  },
-  "group/brightness": {
-    "orientation": "inherit",
-    "drawer": {
-      "transition-duration": 500,
-      "transition-left-to-right": false
-    },
-    "modules": [
-      "backlight",
-      "backlight/slider"
-    ]
-  },
-  "backlight": {
-    "device": "intel_backlight",
-    "format": "{icon}",
-    "format-icons": [
-      "",
-      "",
-      "",
-      "",
-      "",
-      "",
-      "",
-      "",
-      "",
-      "",
-      "",
-      "",
-      "",
-      "",
-      ""
-    ],
-    "on-scroll-down": "brightnessctl s 5%-",
-    "on-scroll-up": "brightnessctl s +5%",
-    "tooltip": true,
-    "tooltip-format": "Brightness: {percent}% ",
-    "smooth-scrolling-threshold": 1
-  },
-  "backlight/slider": {
-    "min": 5,
-    "max": 100,
-    "orientation": "vertical",
-    "device": "intel_backlight"
-  },
-  "group/sound": {
-    "orientation": "inherit",
-    "modules": [
-      "group/audio",
-      "custom/notifications"
-    ]
-  },
-  "group/audio": {
-    "orientation": "inherit",
-    "drawer": {
-      "transition-duration": 500,
-      "transition-left-to-right": false
-    },
-    "modules": [
-      "pulseaudio",
-      "pulseaudio#mic",
-      "pulseaudio/slider"
-    ]
-  },
-  "group/cnoti": {
-    "orientation": "inherit",
-    "modules": [
-      "custom/github"
-    ]
-  },
-  "group/connection": {
-    "orientation": "inherit",
-    "modules": [
-      "custom/vpn",
-      "custom/hotspot",
-      "group/network",
-      "group/bluetooth"
-    ]
-  },
-  "group/together": {
-    "orientation": "inherit",
-    "modules": [
-      "group/utils",
-      "clock"
-    ]
-  },
-  "group/utils": {
-    "orientation": "inherit",
-    "drawer": {
-      "transition-duration": 500,
-      "transition-left-to-right": true
-    },
-    "modules": [
-      "custom/mark",
-      "custom/weather",
-      "custom/colorpicker",
-      "custom/hyprshade",
-      "idle_inhibitor",
-      "custom/hyprkill"
-    ]
-  },
-  "group/network": {
-    "orientation": "inherit",
-    "drawer": {
-      "transition-duration": 500,
-      "transition-left-to-right": true
-    },
-    "modules": [
-      "network",
-      "network#speed"
-    ]
-  },
-  // "group/bluetooth": {
-  //   "orientation": "inherit",
-  //   "drawer": {
-  //     "transition-duration": 500,
-  //     "transition-left-to-right": true
-  //   },
-  //   "modules": [
-  //     "bluetooth",
-  //     "bluetooth#status"
-  //   ]
-  // },
-  "group/power": {
-    "orientation": "inherit",
-    "drawer": {
-      "transition-duration": 500,
-      "transition-left-to-right": false
-    },
-    "modules": [
-      "battery",
-      "power-profiles-daemon"
+      { "type": "screenshare", "tooltip": true, "tooltip-icon-size": 24 }
     ]
   },
   "tray": {
     "icon-size": 18,
-    "spacing": 10
+    "spacing": 8
   },
+
+  "group/sound": {
+    "orientation": "inherit",
+    "modules": [ "group/volume", "pulseaudio#mic" ]
+  },
+  // The output, its level as cells under it (drag or scroll them), the mic.
+  "group/volume": {
+    "orientation": "inherit",
+    "modules": [ "pulseaudio", "pulseaudio/slider" ]
+  },
+  // Click mutes, right-click picks the output (Super+Shift+A), middle-click
+  // opens the mixer, scroll changes the volume.
   "pulseaudio": {
     "format": "{icon}",
     "format-bluetooth": "{icon}",
-    "tooltip-format": "{volume}% {icon} | {desc}",
-    "format-muted": "󰖁",
+    "format-muted": "􀀂",
+    "align": 0.5,
+    "tooltip-format": "{desc}\n{volume}%",
     "format-icons": {
-      "headphones": "󰋌",
-      "handsfree": "󰋌",
-      "headset": "󰋌",
+      "headphone": "􀀀",
+      "headphones": "􀀀",
+      "handsfree": "􀀀",
+      "headset": "􀀀",
       "phone": "",
       "portable": "",
-      "car": " ",
-      "default": [
-        "󰕿",
-        "󰖀",
-        "󰕾"
-      ]
+      "car": "",
+      "default": [ "􀀁", "􀀁", "􀀁" ]
     },
     "on-click": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle",
+    "on-click-right": "audio-switch menu",
     "on-click-middle": "ghostty -e wiremix",
-    "on-scroll-up": "pactl set-sink-volume @DEFAULT_SINK@ +5%",
-    "on-scroll-down": "pactl set-sink-volume @DEFAULT_SINK@ -5%",
+    "on-scroll-up": "wpctl set-volume -l 1.4 @DEFAULT_AUDIO_SINK@ 5%+",
+    "on-scroll-down": "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-",
     "smooth-scrolling-threshold": 1
   },
   "pulseaudio#mic": {
     "format": "{format_source}",
-    "format-source": "",
-    "format-source-muted": "",
-    "tooltip-format": "{volume}% {format_source} ",
-    "on-click": "pactl set-source-mute 0 toggle",
-    "on-scroll-down": "pactl set-source-volume 0 -1%",
-    "on-scroll-up": "pactl set-source-volume 0 +1%"
+    "format-source": "􀀃",
+    "format-source-muted": "􀀄",
+    "align": 0.5,
+    "tooltip-format": "{source_desc}\n{source_volume}%",
+    "on-click": "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle",
+    "on-scroll-up": "wpctl set-volume -l 1 @DEFAULT_AUDIO_SOURCE@ 1%+",
+    "on-scroll-down": "wpctl set-volume @DEFAULT_AUDIO_SOURCE@ 1%-"
   },
   "pulseaudio/slider": {
     "min": 0,
     "max": 140,
     "orientation": "vertical"
   },
+
+  "group/connection": {
+    "orientation": "inherit",
+    "modules": [ "network", "group/bt" ]
+  },
   "network": {
-    "format": "{icon}",
-    "format-icons": {
-      "wifi": [
-        "󰤨"
-      ],
-      "ethernet": [
-        "󰈀"
-      ],
-      "disconnected": [
-        "󰖪"
-      ]
-    },
-    "format-wifi": "󰤨",
-    "format-ethernet": "󰈀",
-    "format-disconnected": "󰖪",
-    "format-linked": "󰈁",
-    "tooltip": false,
+    "interval": 5,
+    "format-ethernet": "􀀅",
+    "format-wifi": "􀀇",
+    "format-linked": "􀀅",
+    "format-disconnected": "􀀆",
+    "align": 0.5,
+    "tooltip-format-ethernet": "{ifname}  {ipaddr}\n↓ {bandwidthDownBits}  ↑ {bandwidthUpBits}",
+    "tooltip-format-wifi": "{essid} ({signalStrength}%)  {ipaddr}\n↓ {bandwidthDownBits}  ↑ {bandwidthUpBits}",
+    "tooltip-format-linked": "{ifname}: linked, no address",
+    "tooltip-format-disconnected": "No network",
     "on-click": "ghostty -e nmtui"
   },
-  "network#speed": {
-    "format": " {bandwidthDownBits} ",
-    "rotate": 90,
-    "interval": 5,
-    "tooltip-format": "{ipaddr}",
-    "tooltip-format-wifi": "{essid} ({signalStrength}%)   \n{ipaddr} | {frequency} MHz{icon} ",
-    "tooltip-format-ethernet": "{ifname} 󰈀 \n{ipaddr} | {frequency} MHz{icon} ",
-    "tooltip-format-disconnected": "Not Connected to any type of Network",
-    "tooltip": true,
-    "on-click": "ghostty -e nmtui"
+  // The tile, and under it in small print the headset's battery when it
+  // reports one, else how many devices are connected. Click either for bluetui.
+  // (Not "group/bluetooth": a group's CSS id is its name, and #bluetooth is
+  // the tile's.)
+  "group/bt": {
+    "orientation": "inherit",
+    "modules": [ "bluetooth", "bluetooth#status" ]
   },
   "bluetooth": {
-    "format-on": "",
-    "format-off": "󰂲",
-    "format-disabled": "",
-    "format-connected": "<b></b>",
-    "tooltip-format": "{controller_alias}\t{controller_address}\n\n{num_connections} connected",
-    "tooltip-format-connected": "{controller_alias}\t{controller_address}\n\n{num_connections} connected\n\n{device_enumerate}",
-    "tooltip-format-enumerate-connected": "{device_alias}\t{device_address}",
-    "tooltip-format-enumerate-connected-battery": "{device_alias}\t{device_address}\t{device_battery_percentage}%",
+    "format-on": "􀀈",
+    "format-off": "􀀊",
+    "format-disabled": "􀀊",
+    "format-connected": "􀀉",
+    "align": 0.5,
+    "tooltip-format": "{controller_alias}  {controller_address}\n{num_connections} connected",
+    "tooltip-format-connected": "{controller_alias}  {controller_address}\n{num_connections} connected\n\n{device_enumerate}",
+    "tooltip-format-enumerate-connected": "{device_alias}",
+    "tooltip-format-enumerate-connected-battery": "{device_alias}  {device_battery_percentage}%",
     "on-click": "ghostty -e bluetui"
   },
   "bluetooth#status": {
     "format-on": "",
     "format-off": "",
     "format-disabled": "",
-    "format-connected": "<b>{num_connections}</b>",
-    "format-connected-battery": "<small><b>{device_battery_percentage}%</b></small>",
-    "tooltip-format": "{controller_alias}\t{controller_address}\n\n{num_connections} connected",
-    "tooltip-format-connected": "{controller_alias}\t{controller_address}\n\n{num_connections} connected\n\n{device_enumerate}",
-    "tooltip-format-enumerate-connected": "{device_alias}\t{device_address}",
-    "tooltip-format-enumerate-connected-battery": "{device_alias}\t{device_address}\t{device_battery_percentage}%",
+    "format-connected": "{num_connections}",
+    "format-connected-battery": "{device_battery_percentage}<span size='70%' alpha='55%'>%</span>",
+    "align": 0.5,
+    "tooltip-format-connected": "{device_enumerate}",
+    "tooltip-format-enumerate-connected": "{device_alias}",
+    "tooltip-format-enumerate-connected-battery": "{device_alias}  {device_battery_percentage}%",
     "on-click": "ghostty -e bluetui"
   },
-  "battery": {
-    "rotate": 270,
-    "states": {
-      "good": 95,
-      "warning": 30,
-      "critical": 15
-    },
-    "format": "{icon}",
-    "format-charging": "<b>{icon} </b>",
-    "format-full": "<span color='#93e46a'><b>{icon}</b></span>",
-    "format-icons": [
-      "󰁻",
-      "󰁼",
-      "󰁾",
-      "󰂀",
-      "󰂂",
-      "󰁹"
-    ],
-    "tooltip-format": "{timeTo} {capacity} % | {power} W"
+
+  // The idle inhibitor, the colour picker and the window killer.
+  "group/utils": {
+    "orientation": "inherit",
+    "modules": [ "idle_inhibitor", "custom/colorpicker", "custom/hyprkill" ]
   },
+  "idle_inhibitor": {
+    "format": "{icon}",
+    "format-icons": { "activated": "􀀌", "deactivated": "􀀋" },
+    "align": 0.5,
+    "tooltip-format-activated": "Idle inhibitor on: the screen will not lock or sleep",
+    "tooltip-format-deactivated": "Idle inhibitor off"
+  },
+  "custom/colorpicker": {
+    "format": "{}",
+    "interval": "once",
+    "exec": "echo '􀀍\nPick a colour (copies its hex)'",
+    "align": 0.5,
+    "on-click": "hyprpicker -a"
+  },
+  "custom/hyprkill": {
+    "format": "{}",
+    "interval": "once",
+    "exec": "echo '􀀎\nKill a window: click this, then the window'",
+    "align": 0.5,
+    "on-click": "sleep 1 && hyprctl kill"
+  },
+
+  // The figure: the time, large and thin (§3). Hover for the month.
   "clock": {
     "format": "{:%H\n%M}",
+    "align": 0.5,
     "tooltip-format": "<tt><small>{calendar}</small></tt>",
     "calendar": {
       "mode": "month",
@@ -384,97 +232,6 @@
       "format": {
         "today": "<span color='#a8fff4'><b><u>{}</u></b></span>"
       }
-    }
-  },
-  "power-profiles-daemon": {
-    "format": "{icon}",
-    "tooltip-format": "Power profile: {profile}\nDriver: {driver}",
-    "tooltip": true,
-    "format-icons": {
-      "default": "",
-      "performance": "<span color='#f4b740'><small></small></span>",
-      "balanced": "<span><small> </small></span>",
-      "power-saver": "<span color='#93e46a'><small></small></span>"
-    }
-  },
-  "custom/hyprshade": {
-    "format": "{}",
-    "tooltip": true,
-    "signal": 11,
-    "exec": "toggle-hyprshade status",
-    "on-click": "toggle-hyprshade",
-    "return-type": "json"
-  },
-  "custom/weather": {
-    "format": "{}",
-    "tooltip": true,
-    "interval": 3600,
-    "exec": "wttrbar --custom-indicator '{ICON}\n<b>{temp_C}</b>' --location noida",
-    "return-type": "json"
-  },
-  // "custom/updates": {
-  //   "format": "{}",
-  //   "interval": 10800,
-  //   "exec": "~/.config/waybar/bin/updatecheck",
-  //   "return-type": "json",
-  //   "exec-if": "exit 0",
-  //   "signal": 8
-  // },
-  // "custom/vpn": {
-  //   "format": "{} ",
-  //   "exec": "~/.config/waybar/bin/vpn",
-  //   "return-type": "json",
-  //   "interval": 5
-  // },
-  // "custom/hotspot": {
-  //   "format": "{} ",
-  //   "exec": "~/.config/waybar/bin/hotspot",
-  //   "return-type": "json",
-  //   "on-click": "hash wihotspot && wihotspot",
-  //   "interval": 5
-  // },
-  "custom/mark": {
-    "format": "",
-    "tooltip": false
-  },
-  "custom/colorpicker": {
-    "format": "{}",
-    "return-type": "json",
-    "interval": "once",
-    "exec": "colorpicker -j",
-    "on-click": "sleep 1 && colorpicker",
-    "signal": 1
-  },
-  "custom/hyprkill": {
-    "format": "{}",
-    "interval": "once",
-    "exec": "echo '󰅙\nKill clients using hyrpctl kill'",
-    "on-click": "sleep 1 && hyprctl kill"
-  },
-  "custom/notifications": {
-    "format": "<b>{}</b> ",
-    "exec": "noti-cycle -j",
-    "on-click": "noti-cycle",
-    "on-click-right": "noti-cycle rofi",
-    "return-type": "json",
-    "interval": "once",
-    "signal": 2
-  },
-  // "custom/github": {
-  //   "format": "{}",
-  //   "return-type": "json",
-  //   "interval": 3600,
-  //   "signal": 9,
-  //   "exec": "$HOME/.config/waybar/bin/github.sh",
-  //   "on-click": "xdg-open https://github.com/notifications;pkill -RTMIN+9 waybar"
-  // },
-  "idle_inhibitor": {
-    "format": "{icon}",
-    "tooltip-format-activated": "Idle Inhibitor is active",
-    "tooltip-format-deactivated": "Idle Inhibitor is not active",
-    "format-icons": {
-      "activated": "󰔡",
-      "deactivated": "󰔢"
     }
   }
 }

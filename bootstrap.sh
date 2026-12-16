@@ -595,7 +595,7 @@ link_symlink "$SCRIPT_DIR/waybar" "$HOME/.config/waybar"
 link_symlink "$SCRIPT_DIR/mako" "$HOME/.config/mako"
 
 # 9c) Delos theme: the palette that waybar's stylesheet imports, and the two
-# fonts every themed surface uses (Saira, Share Tech Mono)
+# fonts every themed surface uses (Saira, Share Tech Mono, Delos Icons)
 link_symlink "$SCRIPT_DIR/delos" "$HOME/.config/delos"
 ensure_dir "$HOME/.local/share/fonts"
 link_symlink "$SCRIPT_DIR/delos/fonts" "$HOME/.local/share/fonts/delos"

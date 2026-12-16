@@ -1,70 +1,57 @@
-/* Delos (delos/palette.css): the bar as a strip of tablet glass.
+/* Delos (delos/palette.css; DESIGN.md in the delos repository says why).
 
-   1 px aqua line art on near-black. A module is dim until it is live, bright
-   under the pointer, and takes a status colour only when it has something to
-   say: amber for attention, red for what has gone wrong. */
+   The bar is two panels of tablet glass on a clear window, one question
+   each: where am I (the workspaces), and what is on (the controls, and the
+   time). Structure is 1 px aqua line on
+   dark glass. Solid colour is kept for what waits on you (an urgent
+   workspace, a submap, a screen being shared); everything else is line,
+   slate or dim (§2). */
 
 @import url("../delos/palette.css");
 
 * {
   font-family: "Saira", "JetBrainsMono Nerd Font", "JetBrainsMono NF";
-  font-size: 15px;
-  min-width: 8px;
+  font-size: 13px;
+  min-width: 0;
   min-height: 0;
+  margin: 0;
+  padding: 0;
   border: none;
   border-radius: 0;
   box-shadow: none;
   text-shadow: none;
-  padding: 0;
+  background-image: none;
 }
 
-/* The Delos frame: 1 px lines, bright ticks on three corners, the fourth cut.
-   GTK 3 has no clip-path, so the cut is a gradient that starts transparent
-   and every line is its own background layer. */
 window#waybar {
-  color: @dl_text_dim;
+  background: transparent;
+  color: @dl_text;
+}
+
+/* ---- the panels -------------------------------------------------------- */
+
+/* The desktop's Delos frame (powerplant/delos.py, frame_css): 1 px edges and
+   the top right corner cut, glass at 88 %. Without its corner ticks, which
+   §4 lists as not a part. GTK 3 has no clip-path, so the cut is a gradient
+   that starts transparent, and every edge is its own layer. */
+.modules-left,
+.modules-right {
+  padding: 10px 0;
   background-image:
-    linear-gradient(@dl_aqua_hi, @dl_aqua_hi), linear-gradient(@dl_aqua_hi, @dl_aqua_hi),
-    linear-gradient(@dl_aqua_hi, @dl_aqua_hi), linear-gradient(@dl_aqua_hi, @dl_aqua_hi),
-    linear-gradient(@dl_aqua_hi, @dl_aqua_hi), linear-gradient(@dl_aqua_hi, @dl_aqua_hi),
-    linear-gradient(45deg, transparent 8.5px, @dl_aqua 8.5px, @dl_aqua 9.9px, transparent 9.9px),
+    linear-gradient(45deg, transparent 8.5px, alpha(@dl_aqua, 0.34) 8.5px, alpha(@dl_aqua, 0.34) 9.9px, transparent 9.9px),
     linear-gradient(to left, transparent 13px, alpha(@dl_aqua, 0.34) 13px),
     linear-gradient(to bottom, transparent 13px, alpha(@dl_aqua, 0.34) 13px),
     linear-gradient(alpha(@dl_aqua, 0.34), alpha(@dl_aqua, 0.34)),
     linear-gradient(alpha(@dl_aqua, 0.34), alpha(@dl_aqua, 0.34)),
     linear-gradient(225deg, transparent 9.19px, alpha(@dl_glass, 0.88) 9.19px);
-  background-position:
-    left top, left top, left bottom, left bottom, right bottom, right bottom,
-    right top,
-    left top, right top, left top, left bottom,
-    center;
-  background-size:
-    10px 1px, 1px 10px, 10px 1px, 1px 10px, 10px 1px, 1px 10px,
-    13px 13px,
-    100% 1px, 1px 100%, 1px 100%, 100% 1px,
-    100% 100%;
+  background-position: 100% 0%, 50% 0%, 100% 50%, 0% 50%, 50% 100%, 50% 50%;
+  background-size: 13px 13px, 100% 1px, 1px 100%, 1px 100%, 100% 1px, 100% 100%;
   background-repeat: no-repeat;
 }
 
-.modules-left { min-width: 38px; margin: 16px 1px 0 1px; }
-.modules-right { min-width: 38px; margin: 0 1px 12px 1px; }
-
-/* ---- modules ---------------------------------------------------------- */
-
-label.module,
-#tray,
-#privacy {
-  padding: 5px 0;
-  color: @dl_text_dim;
-}
-
-label.module:hover { color: @dl_aqua_hi; }
-
-/* a hairline over each block of the lower stack */
-#sound,
+/* a hairline between the blocks of a panel */
 #connection,
-#together,
-#tray {
+#utils {
   margin-top: 6px;
   padding-top: 6px;
   background-image: linear-gradient(alpha(@dl_aqua, 0.22), alpha(@dl_aqua, 0.22));
@@ -73,143 +60,217 @@ label.module:hover { color: @dl_aqua_hi; }
   background-repeat: no-repeat;
 }
 
-/* ---- workspaces: the sector ladder ---------------------------------- */
-
-#workspaces { margin: 0 0 6px 0; }
+/* ---- top: the workspaces, as cells ------------------------------------- */
 
 #workspaces button {
-  padding: 6px 0;
-  color: @dl_text_faint;
+  margin: 2px 9px;
+  padding: 4px 0;
+  border-radius: 2px;
   background: none;
-  transition: color 90ms linear, background-color 90ms linear;
+  box-shadow: inset 0 0 0 1px alpha(@dl_aqua, 0.22);
+  color: @dl_text_faint;
+  font-weight: 500;
+  font-stretch: semi-expanded;
+  font-feature-settings: "tnum";
 }
 
-#workspaces button label { font-size: 16px; }
+#workspaces button label { font-weight: 500; }
 
-#workspaces button:hover { color: @dl_aqua_hi; background: alpha(@dl_aqua, 0.06); }
-
-/* shown on another monitor */
-#workspaces button.visible { color: @dl_aqua; }
-
-#workspaces button.active {
-  color: @dl_aqua_hi;
-  background-color: alpha(@dl_aqua, 0.12);
-  box-shadow: inset 2px 0 0 @dl_aqua_hi;
-}
-
-#workspaces button.urgent {
-  color: @dl_fail;
-  box-shadow: inset 2px 0 0 @dl_fail;
-  animation: dl-arrive 160ms steps(1, end), dl-blink 0.9s steps(1) 160ms infinite;
-}
-
-#submap {
-  margin: 4px 0;
-  color: @dl_warn;
-  animation: dl-blink 1.1s steps(1) infinite;
-}
-
-/* ---- system numbers --------------------------------------------------- */
-
-#custom-dmark,
-#custom-mark { color: @dl_text_faint; }
-
-#custom-cpu-icon { font-size: 22px; color: @dl_aqua; }
-
-#cpu,
-#memory,
-#disk {
-  font-family: "Share Tech Mono", "JetBrainsMono Nerd Font";
-  font-size: 13px;
-  color: @dl_text;
-}
-
-/* ---- sound, network --------------------------------------------------- */
-
-#pulseaudio,
-#network { font-size: 17px; color: @dl_aqua; }
-
-#pulseaudio.muted { color: @dl_idle; }
-#pulseaudio.mic { color: @dl_text_dim; }
-#pulseaudio.mic.source-muted { color: @dl_idle; }
-
-#network.disconnected { color: @dl_warn; }
-#network.speed {
-  font-family: "Share Tech Mono", "JetBrainsMono Nerd Font";
-  font-size: 12px;
+/* windows on it: slate */
+#workspaces button:not(.empty) {
+  background-color: mix(@dl_glass, @dl_aqua, 0.07);
+  box-shadow: inset 0 0 0 1px alpha(@dl_aqua, 0.4);
   color: @dl_text_dim;
 }
 
-#bluetooth { color: @dl_text_dim; }
-#bluetooth.connected { color: @dl_aqua; }
-#bluetooth.discoverable,
-#bluetooth.discovering,
-#bluetooth.pairable { color: @dl_aqua_hi; animation: dl-blink 1.1s steps(1) infinite; }
+/* shown on another monitor */
+#workspaces button.visible {
+  box-shadow: inset 0 0 0 1px @dl_aqua;
+  color: @dl_aqua;
+}
 
-/* the sliders are meters: cells lit from the base */
-#backlight-slider slider,
+/* the one you are on */
+#workspaces button.active {
+  background-color: mix(@dl_glass, @dl_aqua, 0.17);
+  box-shadow: inset 0 0 0 1px @dl_aqua_hi;
+  color: @dl_aqua_hi;
+}
+
+/* a window there wants you: filled, dark type, arriving bright */
+#workspaces button.urgent {
+  background-color: @dl_warn;
+  box-shadow: none;
+  color: @dl_on_aqua;
+  animation: dl-arrive-fill 160ms steps(1, end);
+}
+
+#workspaces button:hover {
+  background-color: alpha(@dl_aqua, 0.12);
+  box-shadow: inset 0 0 0 1px @dl_aqua_hi;
+  color: @dl_aqua_hi;
+}
+
+/* a submap waits on you: an amber chip, its name up the side */
+#submap {
+  margin: 6px 9px 0 9px;
+  padding: 8px 0;
+  border-radius: 2px;
+  background-color: @dl_warn;
+  color: @dl_on_aqua;
+  font-size: 12px;
+  font-weight: 700;
+  font-stretch: semi-expanded;
+  letter-spacing: 0.12em;
+  animation: dl-arrive-fill 160ms steps(1, end);
+}
+
+/* ---- bottom: the controls, as tiles ------------------------------------ */
+
+/* the volume popup's tile: an outline icon in a square of slate */
+#pulseaudio,
+#network,
+#bluetooth,
+#idle_inhibitor,
+#custom-colorpicker,
+#custom-hyprkill {
+  min-width: 34px;
+  min-height: 34px;
+  margin: 3px 11px;
+  border-radius: 6px;
+  background-color: mix(@dl_glass, @dl_aqua, 0.07);
+  box-shadow: inset 0 0 0 1px alpha(@dl_aqua, 0.6);
+  /* the bar's own icons (delos/icons), drawn on an 18 px grid: keep 18 px */
+  font-family: "Delos Icons", "JetBrainsMono Nerd Font", "JetBrainsMono NF";
+  font-size: 18px;
+  color: @dl_aqua;
+}
+
+/* off, or nothing happening: grey */
+#pulseaudio.muted,
+#pulseaudio.mic.source-muted,
+#bluetooth.on,
+#bluetooth.off,
+#bluetooth.disabled,
+#idle_inhibitor.deactivated,
+#custom-colorpicker,
+#custom-hyprkill {
+  background-color: mix(@dl_glass, @dl_idle, 0.07);
+  box-shadow: inset 0 0 0 1px alpha(@dl_idle, 0.55);
+  color: @dl_idle;
+}
+
+/* restricts something (the screen will not lock), or near broken: amber edge */
+#idle_inhibitor.activated,
+#network.linked {
+  background-color: mix(@dl_glass, @dl_warn, 0.10);
+  box-shadow: inset 0 0 0 1px @dl_warn;
+  color: @dl_warn;
+}
+
+/* broken: red edge, hatched */
+#network.disconnected {
+  background-color: transparent;
+  background-image: repeating-linear-gradient(45deg, alpha(@dl_fail, 0.32) 0px, alpha(@dl_fail, 0.32) 1px, transparent 1px, transparent 5px);
+  box-shadow: inset 0 0 0 1px @dl_fail;
+  color: @dl_fail;
+}
+
+/* at work (looking for devices): blue, its live mark blinking */
+#bluetooth.discovering,
+#bluetooth.discoverable,
+#bluetooth.pairable {
+  box-shadow: inset 0 0 0 1px @dl_busy;
+  color: @dl_busy;
+  animation: dl-blink 1.1s steps(1) infinite;
+}
+
+/* under the bluetooth tile, in small print: the headset's battery */
+#bluetooth.status {
+  min-width: 56px;
+  min-height: 0;
+  margin: 1px 0 0 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  font-family: "Share Tech Mono", "JetBrainsMono Nerd Font";
+  font-size: 13px;
+  color: @dl_text_dim;
+  animation: none;
+}
+
+/* whatever leads somewhere answers the pointer (§6) */
+#pulseaudio:hover,
+#network:hover,
+#bluetooth:hover,
+#idle_inhibitor:hover,
+#custom-colorpicker:hover,
+#custom-hyprkill:hover {
+  background-color: alpha(@dl_aqua, 0.12);
+  box-shadow: inset 0 0 0 1px @dl_aqua_hi;
+  color: @dl_aqua_hi;
+}
+
+#bluetooth.status:hover {
+  background: none;
+  box-shadow: none;
+  color: @dl_aqua_hi;
+}
+
+/* the volume as cells, lit from the base (a level is never a smooth fill) */
+#pulseaudio-slider { margin: 2px 0 4px 0; }
+
 #pulseaudio-slider slider {
   min-width: 0;
   min-height: 0;
   background: none;
+  box-shadow: none;
 }
 
-#backlight-slider trough,
 #pulseaudio-slider trough {
-  margin: 4px 0;
   min-width: 10px;
-  min-height: 62px;
+  min-height: 70px;
+  margin: 0 23px;
   background-image: repeating-linear-gradient(to top, alpha(@dl_aqua, 0.2) 0, alpha(@dl_aqua, 0.2) 4px, transparent 4px, transparent 6px);
 }
 
-#backlight-slider highlight,
 #pulseaudio-slider highlight {
   background-image: repeating-linear-gradient(to top, @dl_aqua 0, @dl_aqua 4px, transparent 4px, transparent 6px);
 }
 
-/* ---- the clock: the tablets' top strip ------------------------------- */
+/* a screen being shared: the one thing filled */
+#privacy { margin: 0 11px 6px 11px; }
+
+#privacy-item {
+  padding: 8px 0;
+  border-radius: 6px;
+  background-color: @dl_warn;
+  color: @dl_on_aqua;
+  animation: dl-arrive-fill 160ms steps(1, end);
+}
+
+#tray { margin: 0 0 4px 0; }
+#tray > .passive { -gtk-icon-effect: dim; }
+#tray > .needs-attention { animation: dl-blink 1.1s steps(1) infinite; }
+
+/* ---- the figure: the time ---------------------------------------------- */
 
 #clock {
-  padding: 4px 0 2px 0;
-  font-size: 19px;
+  min-width: 56px;
+  margin-top: 8px;
+  font-size: 26px;
   font-weight: 300;
   font-stretch: semi-expanded;
-  color: @dl_aqua_hi;
+  font-feature-settings: "tnum";
+  color: @dl_text;
 }
 
-#custom-weather { font-size: 13px; }
-#idle_inhibitor.activated { color: @dl_aqua_hi; }
-
-/* ---- what needs you --------------------------------------------------- */
-
-#custom-recorder {
-  color: @dl_fail;
-  animation: dl-blink 0.9s steps(1) infinite;
-}
-
-#privacy-item { padding: 4px 0; color: @dl_warn; }
-
-#tray > .passive { -gtk-icon-effect: dim; }
-#tray > .needs-attention { animation: dl-blink 0.9s steps(1) infinite; }
-
-#battery { color: @dl_text_dim; }
-#battery.charging { color: @dl_ok; }
-#battery.discharging.warning { color: @dl_warn; animation: dl-blink 1.1s steps(1) infinite; }
-#battery.discharging.critical { color: @dl_fail; animation: dl-blink 0.9s steps(1) infinite; }
-
-/* ---- pop-ups ---------------------------------------------------------- */
+/* ---- pop-ups ------------------------------------------------------------ */
 
 tooltip,
 menu {
   padding: 4px 6px;
   border: 1px solid alpha(@dl_aqua, 0.34);
   background-color: alpha(@dl_glass, 0.96);
-  background-image:
-    linear-gradient(@dl_aqua_hi, @dl_aqua_hi), linear-gradient(@dl_aqua_hi, @dl_aqua_hi),
-    linear-gradient(@dl_aqua_hi, @dl_aqua_hi), linear-gradient(@dl_aqua_hi, @dl_aqua_hi);
-  background-position: left top, left top, right bottom, right bottom;
-  background-size: 10px 1px, 1px 10px, 10px 1px, 1px 10px;
-  background-repeat: no-repeat;
 }
 
 tooltip label,
@@ -222,17 +283,16 @@ menu menuitem { padding: 4px 8px; }
 menu menuitem:hover { background-color: alpha(@dl_aqua, 0.12); }
 menu menuitem:hover label { color: @dl_aqua_hi; }
 
-/* ---- motion: stepped, never eased ------------------------------------- */
+/* ---- motion: stepped, never eased --------------------------------------- */
 
-/* What wants attention arrives brighter than it will be, holds that for four
-   frames of film, and settles: the show's own way (a chosen tab on the
-   season 4 terminal is bright yellow for 160 ms before it is amber; the
-   anomaly's target on the season 1 map arrives white). */
-@keyframes dl-arrive {
-  from { color: @dl_flash; box-shadow: inset 2px 0 0 @dl_flash; }
-  to { color: @dl_flash; box-shadow: inset 2px 0 0 @dl_flash; }
+/* What wants you arrives brighter than it stays: the flash for 160 ms, then
+   its own colour (§7, R4). */
+@keyframes dl-arrive-fill {
+  from { background-color: @dl_flash; }
+  to { background-color: @dl_flash; }
 }
 
+/* the live mark of something at work, about once a second */
 @keyframes dl-blink {
   50% { opacity: 0.15; }
 }
