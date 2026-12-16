@@ -137,7 +137,16 @@ def word_score(word, text):
         return 100
     if at > 0:
         return 60 if text[at - 1].isalnum() else 80
-    # the letters in order, close together: "ffx" for firefox
+    score = in_order(word, text)
+    if score or len(word) < 5:
+        return score
+    # A slip of the finger: one letter too many ("overwattch") or two swapped
+    # ("ovrewatch"). It fits once one of its letters is left out, for less.
+    return max(0, max(in_order(word[:n] + word[n + 1:], text) for n in range(len(word))) // 2)
+
+
+def in_order(word, text):
+    """The letters of `word` in order in `text`, close together ("ffx" for firefox); 0 is no fit."""
     position, first = 0, None
     for letter in word:
         position = text.find(letter, position)
