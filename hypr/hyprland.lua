@@ -77,13 +77,24 @@ local monitors = {
         output        = tv,
         mode          = "3840x2160@120.00",
         position      = "7680x0",
-        scale         = 1,
+        -- 2 = couch-sized UI. Games still get real 4K, because of
+        -- xwayland.force_zero_scaling below. Exception: PROTON_ENABLE_WAYLAND=1
+        -- on GE-Proton10-34 sees 7680x4320 here; GE-Proton11-18 is fine.
+        scale         = 2,
         bitdepth      = 10,
         cm            = "srgb",
         sdrbrightness = 1.8,
         sdrsaturation = 1.0,
     },
 }
+
+-- Show X11 apps (most Proton games) each monitor's real pixels. Without this a
+-- game on the scaled TV is told the screen is 1920x1080.
+hl.config({
+    xwayland = {
+        force_zero_scaling = true,
+    },
+})
 
 for _, m in ipairs(monitors) do
     hl.monitor(m)
@@ -517,7 +528,8 @@ end
 
 -- Audio output switching (see powerplant/audio-switch).
 -- Both also move already-playing streams to the new output.
--- Flip between Speakers and TV (the FAVORITES list in the script).
+-- Cycle Speakers -> TV -> Shokz (the FAVORITES list in the script; ones
+-- that are off or disconnected are skipped).
 bind("A",         hl.dsp.exec_cmd("audio-switch toggle"))
 -- Full picker for everything else, same style as mainMod + R.
 bind("SHIFT + A", hl.dsp.exec_cmd("audio-switch menu"))
