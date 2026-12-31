@@ -1,10 +1,14 @@
 //! Ink: a GTK snapshot with the Delos palette, its type and its shapes.
 //!
 //! The panels are drawn with this and nothing else, so the same drawing goes
-//! to the screen (render nodes the GPU draws) and to a PNG off screen. The
-//! vocabulary is that of powerplant/telemetry_draw.py's Ink, which this was
-//! ported from: a filled rectangle is a `block`, a hairline is a block a
-//! pixel thick.
+//! to the screen (render nodes the GPU draws) and to a PNG off screen. A
+//! filled rectangle is a `block`, a hairline is a block a pixel thick.
+//!
+//! A panel is drawn in units of its own and shown at the size the monitor
+//! calls for (board.rs), so a unit is not always a whole number of pixels. The
+//! edges of blocks and frames are moved onto the pixels, and a hairline is kept
+//! a whole number of them thick: lines stay sharp at any size. Curves and
+//! slants are left to be smoothed.
 //!
 //! What GTK does with each kind of mark (4.24, read from gsk/gpu): colour
 //! rectangles, borders (also round ones), text and textures are drawn by the
@@ -16,7 +20,8 @@
 //!
 //! In `lines_only` mode a panel comes out as its line work alone: whatever
 //! is filled is outlined instead, unless it is itself a line, and no type is
-//! set. A panel arrives as that first, then as itself.
+//! set. A panel arrives as that first, then as itself (arrival.rs): for that Ink
+//! notes where each of its parts is drawn, and also what in it leads somewhere.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -24,7 +29,9 @@ use std::collections::HashMap;
 use gtk::prelude::*;
 use gtk::{gdk, graphene, gsk, pango};
 
+use crate::arrival::{Mark, Part};
 use crate::delos;
+use crate::state::Target;
 
 pub const TAU: f64 = std::f64::consts::PI * 2.0;
 
@@ -40,12 +47,12 @@ fn style(name: &str) -> (&'static str, f64, f64) {
         "ident" => ("Saira Semi-Expanded Medium", 19.0, 0.0),
         "stat" => ("Saira Semi-Expanded Light", 17.0, 0.0),
         "title" => ("Saira Semi-Expanded Light", 27.0, 0.8),
+        "figure" => ("Saira Semi-Expanded Extra-Light", 78.0, 0.0),
         _ => ("Saira Semi-Expanded Extra-Light", 37.0, 0.0), // "numeral"
     }
 }
 
-/// Rounds as Python does, halves to the even neighbour, so that a mark lands
-/// on the same pixel as in the drawing this was ported from.
+/// Rounds halves to the even neighbour, so that a row of marks half a unit off keeps its pitch.
 pub fn round(value: f64) -> f64 {
     let floor = value.floor();
     let rest = value - floor;
@@ -63,9 +70,8 @@ fn rect(x: f64, y: f64, wide: f64, high: f64) -> graphene::Rect {
 /// The Pango context the panels' type is set with: grey edges, shapes only
 /// slightly bent to the pixel grid, and the font's own metrics (GTK at a
 /// scale of 1 would otherwise take hinted ones, which spreads the small mono
-/// print). Each letter is still set on a whole pixel, as Pango does for the
-/// Python panels this was matched against; GTK would switch that off along
-/// with the hinted metrics, so it is asked for.
+/// print). Each letter is still set on a whole unit; GTK would switch that off
+/// along with the hinted metrics, so it is asked for.
 pub fn type_context(widget: &impl IsA<gtk::Widget>) -> pango::Context {
     let mut options = gtk::cairo::FontOptions::new().expect("cairo font options");
     options.set_antialias(gtk::cairo::Antialias::Gray);
@@ -99,6 +105,24 @@ pub struct Ink<'a> {
     pub lines_only: bool,
     /// When set, the marks that live are handed over here and not drawn.
     pub live: Option<RefCell<Vec<Live>>>,
+    /// How many of the screen's pixels a unit of the drawing is.
+    pub pixels: f64,
+    /// Where each part of the panel was drawn, in the order drawn.
+    pub marks: RefCell<Vec<Mark>>,
+    /// Where a click leads somewhere.
+    pub opens: RefCell<Vec<Open>>,
+}
+
+/// A place in a panel that leads somewhere.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Open {
+    pub x: f64,
+    pub y: f64,
+    pub wide: f64,
+    pub high: f64,
+    pub target: Target,
+    /// Said above it under the pointer, where it is too small to say it itself.
+    pub label: Option<String>,
 }
 
 impl<'a> Ink<'a> {
@@ -111,7 +135,42 @@ impl<'a> Ink<'a> {
             colours.insert(name.to_string(), delos::rgb(&delos::mix(glass, aqua, share)));
         }
         colours.insert("#glass".into(), delos::rgb(glass));
-        Ink { snapshot, context: context.clone(), colours, fonts: RefCell::default(), lines_only: false, live: None }
+        Ink { snapshot, context: context.clone(), colours, fonts: RefCell::default(), lines_only: false, live: None, pixels: 1.0, marks: RefCell::default(), opens: RefCell::default() }
+    }
+
+    /// Notes that a part of this kind occupies this box.
+    pub fn mark(&self, part: Part, x: f64, y: f64, wide: f64, high: f64) {
+        self.marks.borrow_mut().push(Mark { part, x, y, wide, high });
+    }
+
+    /// Notes that this box leads somewhere, if it does.
+    pub fn opens(&self, x: f64, y: f64, wide: f64, high: f64, target: &Option<Target>, label: Option<String>) {
+        if let Some(target) = target {
+            self.opens.borrow_mut().push(Open { x, y, wide, high, target: target.clone(), label });
+        }
+    }
+
+    // ---- the pixel grid --------------------------------------------------
+
+    /// This place moved to the nearest edge between two pixels.
+    fn edge(&self, at: f64) -> f64 {
+        (at * self.pixels + 0.5).floor() / self.pixels
+    }
+
+    /// The middle of the pixel this place is in.
+    fn middle(&self, at: f64) -> f64 {
+        ((at * self.pixels).floor() + 0.5) / self.pixels
+    }
+
+    /// A line a unit thick, as a whole number of pixels, in units.
+    pub fn hair(&self) -> f64 {
+        (self.pixels + 0.5).floor().max(1.0) / self.pixels
+    }
+
+    /// This box with its edges on the pixels, never thinner than one.
+    fn snapped(&self, x: f64, y: f64, wide: f64, high: f64) -> (f64, f64, f64, f64) {
+        let (left, top) = (self.edge(x), self.edge(y));
+        (left, top, (self.edge(x + wide) - left).max(1.0 / self.pixels), (self.edge(y + high) - top).max(1.0 / self.pixels))
     }
 
     /// A colour of the palette by name, or "#rrggbb" as it is.
@@ -167,6 +226,7 @@ impl<'a> Ink<'a> {
             "ident" => "ident",
             "stat" => "stat",
             "title" => "title",
+            "figure" => "figure",
             _ => "numeral",
         }
     }
@@ -197,9 +257,11 @@ impl<'a> Ink<'a> {
         if self.lines_only {
             return wide;
         }
-        let top = baseline - layout.baseline() as f64 / pango::SCALE as f64;
+        let ascent = layout.baseline() as f64 / pango::SCALE as f64;
+        // the baseline goes on a pixel, not the top of the line, so that the letters' feet are sharp
+        let top = self.edge(round(baseline - ascent) + ascent) - ascent;
         self.snapshot.save();
-        self.snapshot.translate(&graphene::Point::new(round(x - wide * align) as f32, round(top) as f32));
+        self.snapshot.translate(&graphene::Point::new(self.edge(round(x - wide * align)) as f32, top as f32));
         self.snapshot.append_layout(&layout, &self.rgba(colour, alpha));
         self.snapshot.restore();
         wide
@@ -256,20 +318,18 @@ impl<'a> Ink<'a> {
         if alpha <= 0.0 || wide <= 0.0 || high <= 0.0 {
             return;
         }
-        let colour = self.rgba(colour, alpha);
         if self.lines_only && wide > 2.5 && high > 2.5 {
-            // its outline, a pixel wide and centred on its edge
-            let outer = gsk::RoundedRect::from_rect(rect(x - 0.5, y - 0.5, wide + 1.0, high + 1.0), 0.0);
-            self.snapshot.append_border(&outer, &[1.0; 4], &[colour; 4]);
-        } else {
-            self.snapshot.append_color(&colour, &rect(x, y, wide, high));
+            return self.outline(x, y, wide, high, colour, alpha);
         }
+        let (x, y, wide, high) = self.snapped(x, y, wide, high);
+        self.snapshot.append_color(&self.rgba(colour, alpha), &rect(x, y, wide, high));
     }
 
-    /// The outline of a rectangle, a pixel wide, inside it.
+    /// The outline of a rectangle, a hairline thick, inside it.
     pub fn outline(&self, x: f64, y: f64, wide: f64, high: f64, colour: &str, alpha: f64) {
-        let colour = self.rgba(colour, alpha);
-        self.snapshot.append_border(&gsk::RoundedRect::from_rect(rect(x, y, wide, high), 0.0), &[1.0; 4], &[colour; 4]);
+        let (x, y, wide, high) = self.snapped(x, y, wide, high);
+        let bounds = gsk::RoundedRect::from_rect(rect(x, y, wide, high), 0.0);
+        self.snapshot.append_border(&bounds, &[self.hair() as f32; 4], &[self.rgba(colour, alpha); 4]);
     }
 
     pub fn path(points: &[(f64, f64)], closed: bool) -> gsk::Path {
@@ -287,9 +347,34 @@ impl<'a> Ink<'a> {
         builder.to_path()
     }
 
-    /// A line through `points`, `wide` thick, dashed if `dash` says how.
+    /// One path of many boxes (x, y, wide, high), each turned by its angle round (cx, cy). As one mark it costs
+    /// the GPU one mask, where a turned box each would cost an image each.
+    pub fn turned_boxes(cx: f64, cy: f64, boxes: &[(f64, (f64, f64, f64, f64))]) -> gsk::Path {
+        let builder = gsk::PathBuilder::new();
+        for (angle, (x, y, wide, high)) in boxes {
+            let (sin, cos) = angle.sin_cos();
+            for (corner, (along, across)) in [(*x, *y), (x + wide, *y), (x + wide, y + high), (*x, y + high)].into_iter().enumerate() {
+                let (px, py) = ((cx + along * cos - across * sin) as f32, (cy + along * sin + across * cos) as f32);
+                if corner == 0 {
+                    builder.move_to(px, py);
+                } else {
+                    builder.line_to(px, py);
+                }
+            }
+            builder.close();
+        }
+        builder.to_path()
+    }
+
+    /// A line through `points`, `wide` thick, dashed if `dash` says how. One a unit thick is a hairline: it is
+    /// put on the pixels.
     pub fn stroke(&self, points: &[(f64, f64)], colour: &str, alpha: f64, wide: f64, dash: &[f32]) {
-        self.stroke_path(&Self::path(points, false), colour, alpha, wide, dash);
+        if wide == 1.0 {
+            let points: Vec<_> = points.iter().map(|(x, y)| (self.middle(*x), self.middle(*y))).collect();
+            self.stroke_path(&Self::path(&points, false), colour, alpha, self.hair(), dash);
+        } else {
+            self.stroke_path(&Self::path(points, false), colour, alpha, wide, dash);
+        }
     }
 
     pub fn stroke_path(&self, path: &gsk::Path, colour: &str, alpha: f64, wide: f64, dash: &[f32]) {
@@ -333,8 +418,20 @@ impl<'a> Ink<'a> {
     }
 
     /// The path of a card: a rectangle with one corner cut, the bottom-left
-    /// one or (`top_right`) the top-right one.
-    pub fn notched(x: f64, y: f64, wide: f64, high: f64, notch: f64, top_right: bool) -> gsk::Path {
+    /// one or (`top_right`) the top-right one, its edges on the pixels.
+    pub fn notched(&self, x: f64, y: f64, wide: f64, high: f64, notch: f64, top_right: bool) -> gsk::Path {
+        let (x, y, wide, high) = self.snapped(x, y, wide, high);
+        Self::cut(x, y, wide, high, notch, top_right)
+    }
+
+    /// The path of a card's edge, to be stroked a hairline thick: it is then inside the card.
+    pub fn notched_edge(&self, x: f64, y: f64, wide: f64, high: f64, notch: f64, top_right: bool) -> gsk::Path {
+        let (x, y, wide, high) = self.snapped(x, y, wide, high);
+        let hair = self.hair();
+        Self::cut(x + hair / 2.0, y + hair / 2.0, wide - hair, high - hair, notch, top_right)
+    }
+
+    fn cut(x: f64, y: f64, wide: f64, high: f64, notch: f64, top_right: bool) -> gsk::Path {
         let points = if top_right {
             vec![(x, y), (x + wide - notch, y), (x + wide, y + notch), (x + wide, y + high), (x, y + high)]
         } else {
@@ -347,7 +444,8 @@ impl<'a> Ink<'a> {
     pub fn tab(&self, x: f64, y: f64, string: &str, fill: &str, colour: &str) -> f64 {
         let high = 14.0;
         let wide = self.measure(string, "tab") + 14.0;
-        let shape = Self::path(&[(x, y), (x + wide, y), (x + wide + high * 0.55, y + high), (x, y + high)], true);
+        let (left, top, _, tall) = self.snapped(x, y, wide, high);
+        let shape = Self::path(&[(left, top), (x + wide, top), (x + wide + high * 0.55, top + tall), (left, top + tall)], true);
         self.fill_path(&shape, fill, 1.0);
         self.text(x + 6.0, y + high - 4.0, string, "tab", colour);
         wide + high * 0.55
@@ -377,12 +475,6 @@ impl<'a> Ink<'a> {
             })
             .collect();
         Self::path(&points, true)
-    }
-
-    /// A junction on a bus: a small bright square with a halo.
-    pub fn node(&self, x: f64, y: f64, size: f64, colour: &str) {
-        self.block(x - size / 2.0 - 3.0, y - size / 2.0 - 3.0, size + 6.0, size + 6.0, colour, 0.16);
-        self.block(x - size / 2.0, y - size / 2.0, size, size, colour, 1.0);
     }
 
     /// The dial's knob: an arm, and a pill on it, pointing at `angle` from

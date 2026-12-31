@@ -12,18 +12,22 @@
 //!
 //! A telemetry wing stands on each side of the board (wing.rs).
 //!
-//! How the board opens (the delos repository's DESIGN.md section 7, read from the show's
-//! footage: things arrive in turns, out of something, as an outline first,
-//! and then fill and text together at one stroke). Its outline is drawn: a
-//! line out of the middle that opens into the panel. Then the wings are
-//! pulled out of the board's two edges. A frame's glass and what it holds
-//! appear once its outline stands; what it holds then takes turns: a tile as
-//! its outline and then itself, a wing part by part from the top, each part
-//! as its line work and then itself. Readouts are never animated. Closing
-//! undoes it faster: what the frames hold goes at once, the wings go back
-//! into the edges and the board folds to its line.
+//! How the board opens (the delos repository's DESIGN.md section 7, read from
+//! the show's footage). Nothing is zoomed, faded or grown out of its middle:
+//! each of those reads as depth, and the show's screens are flat. The board's
+//! top strip stands first, at its place: its top edge and the line you type on.
+//! The rest unrolls from under that strip, a bright line riding the edge
+//! (unroll.rs), and what it passes is there. That is the part you act on, and
+//! it stands within a seventh of a second.
 //!
-//! Ported from powerplant/launcher.
+//! The wings are built off the board, as the show builds a screen in a chain
+//! from the thing that was touched. A strip as high as the board's grows
+//! sideways out of each of its top corners; where the strip ends, the wing's
+//! outline is traced down; then it stands and its instruments assemble one
+//! after another (arrival.rs). That takes about half a second and holds nothing
+//! up. The frosted glass comes last, when nothing moves any more. Closing is
+//! quick: the board rolls back up to its strip, the wings' strips draw back
+//! into it, and it is gone.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -36,14 +40,16 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib, pango};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
-use crate::delos::{self, Assembly};
+use crate::delos;
 use crate::matching::{match_score, step, COLUMNS};
-use crate::wing::{self, Wings};
+use crate::session::{self, Then};
+use crate::state;
+use crate::unroll::{Motion, Side, Unroll};
+use crate::wing::{self, Wings, WING_WIDE};
 
-/// The resident process's socket and lock. Not the Python board's, so that
-/// the two can run side by side.
+/// The resident process's socket and lock.
 pub const NAME: &str = "delos-board";
-/// The layer's namespace, which the compositor's rules go by: the Python board's.
+/// The layer's namespace, which the compositor's rules go by (hypr/hyprland.lua).
 const NAMESPACE: &str = "launcher";
 
 const SECTIONS: [&str; 3] = ["windows", "apps", "actions"];
@@ -57,26 +63,35 @@ const ACTIONS_FOLDER: &str = "/wofi-sys/";
 // line stays where it is while typing; it grows downwards.
 const BOARD_WIDTH: i32 = 1124;
 const TOP_MARGIN: i32 = 320;
-const TELEMETRY_WIDTH: i32 = 540;
 const GAP: i32 = 14; // between a wing and the board
 
-// It is meant to be over almost as soon as it starts: both frames stand
-// within a sixth of a second and the last piece is in place by a quarter.
-// Times are milliseconds; DELOS_BOARD_MOTION stretches them all, to study the
-// motion (1 is the designed speed).
-const DRAW_MS: f64 = 110.0; // the board's frame
-const PULL_DELAY_MS: f64 = 40.0; // when the wings start out of the board's edges
-const PULL_MS: f64 = 120.0; // and how long they take to stand
-const TILE_DELAY_MS: f64 = 97.0; // when the first tile's outline appears
-const TILE_STAGGER_MS: f64 = 3.0; // between a tile and the next
-const TILE_FILL_MS: f64 = 24.0; // from a tile's outline to the tile itself
-const BAND_MS: f64 = 10.0; // between one part of a wing and the next,
-const BAND_FILL_MS: f64 = 24.0; // and from a part's line work to the part itself
-const WING_PARTS: f64 = 6.0; // a wing has at most this many parts
-const UNDO_MS: f64 = 80.0; // closing: the wings going back in,
-const UNDO_DELAY_MS: f64 = 30.0; // then the board,
-const FOLD_MS: f64 = 90.0; // folding to its line
-const STAGGERED_TILES: usize = 27; // tiles that get their own turn; the rest come with the last
+// How large the type is. The sizes here and in the wings were set in pixels,
+// and a pixel is not a size: on the 57-inch G9 (7680x2160 on 1.4 m of glass,
+// 139 to the inch) the wings' small print stood 1.8 mm tall, where the
+// terminal's type on that monitor is 2.9 mm and the bar's small print 2.4. So
+// the smallest print is given a size on the glass, and the monitor the board
+// opens on says how many pixels that is (sizes_for):
+//   - the wings are drawings: they are shown larger as a whole;
+//   - the board is widgets: its type is made larger, and nothing else.
+// Neither is ever made smaller than it was drawn.
+const SMALL_PRINT_MM: f64 = 2.4; // the em of the smallest print: 13 px on that G9
+const WING_SMALL_PRINT: f64 = 10.0; // the smallest type in the wings' drawings (ink.rs's styles)
+const BOARD_SMALL_PRINT: f64 = 12.0; // the smallest type in the board's stylesheet, in px
+const MOST: f64 = 1.6; // nothing grows past this, whatever a monitor says of itself (a television's size is often wrong)
+
+// The motion. Times are milliseconds; DELOS_BOARD_MOTION stretches them all, to
+// study it (1 is the designed speed).
+const HOLD_MS: f64 = 24.0; // the board's top strip standing alone
+const UNROLL_MS: f64 = 110.0; // the board unrolling from under it
+const WING_DELAY_MS: f64 = 30.0; // when the wings' strips start out of the board's corners,
+const WING_GROW_MS: f64 = 60.0; // how long a strip takes to grow,
+const WING_TRACE_MS: f64 = 60.0; // and the outline to be traced down from it
+const WING_STAND_MS: f64 = WING_DELAY_MS + WING_GROW_MS + 20.0; // when the instruments start
+const WING_TEMPO: f64 = 0.85; // the pace of the instruments' assembly (1 takes about 500 ms)
+const FROST_MS: f64 = WING_STAND_MS + 520.0 * WING_TEMPO + 30.0; // everything stands: the glass frosts
+const ROLL_UP_MS: f64 = 80.0; // closing: everything back up to its strip,
+const CLOSE_MS: f64 = ROLL_UP_MS + 12.0; // and gone
+const STRIP: f64 = 82.0; // how high the top strips are: the line you type on; a wing's name and state
 const DOUBLE_TAP_SECONDS: f64 = 0.4; // a second press this soon after opening is ignored
 
 #[derive(Clone)]
@@ -140,45 +155,57 @@ fn hyprctl(what: &str) -> Option<serde_json::Value> {
     serde_json::from_slice(&reply.stdout).ok()
 }
 
-fn stylesheet(palette: &delos::Palette, motion: f64, opaque: bool) -> String {
+/// How much larger things are shown than they were drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Sizes {
+    wings: f64, // the wings, as a whole
+    type_: f64, // the board's type
+}
+
+impl Sizes {
+    const AS_DRAWN: Sizes = Sizes { wings: 1.0, type_: 1.0 };
+
+    fn wing_width(self) -> i32 {
+        (WING_WIDE * self.wings).round() as i32
+    }
+}
+
+/// The sizes for a monitor whose pixels (its logical ones) are this many
+/// millimetres across. One that does not say gets everything as drawn.
+fn sizes_for(pixel_mm: f64) -> Sizes {
+    if !pixel_mm.is_finite() || pixel_mm <= 0.0 {
+        return Sizes::AS_DRAWN;
+    }
+    // in steps of a twentieth, so that it does not differ between two monitors that are nearly alike
+    let larger = |drawn: f64| ((SMALL_PRINT_MM / pixel_mm / drawn * 20.0).round() / 20.0).clamp(1.0, MOST);
+    Sizes { wings: larger(WING_SMALL_PRINT), type_: larger(BOARD_SMALL_PRINT) }
+}
+
+/// A stylesheet with its type made this much larger: every "font-size: 14px".
+/// To whole pixels: GTK's GPU renderer cuts the tops off letters at some sizes
+/// in between (4.24.2; Saira at 14.3 px loses the upper stroke of an E).
+fn enlarge_type(styles: &str, larger: f64) -> String {
+    const KEY: &str = "font-size: ";
+    let mut parts = styles.split(KEY);
+    let mut enlarged = parts.next().unwrap_or("").to_string();
+    for part in parts {
+        enlarged += KEY;
+        match part.split_once("px").and_then(|(size, rest)| Some((size.parse::<f64>().ok()?, rest))) {
+            Some((size, rest)) => enlarged += &format!("{}px{rest}", (size * larger).round()),
+            None => enlarged += part,
+        }
+    }
+    enlarged
+}
+
+/// The board's styles at these sizes: its type that much larger, the wings' margins too.
+fn stylesheet(palette: &delos::Palette, sizes: Sizes, opaque: bool) -> String {
     let colour = |name: &str| palette[name].clone();
     let (void, aqua, aqua_hi) = (colour("dl_void"), colour("dl_aqua"), colour("dl_aqua_hi"));
     let (text, text_dim, text_faint) = (colour("dl_text"), colour("dl_text_dim"), colour("dl_text_faint"));
     let rgba = delos::css_rgba;
     let glass = if opaque { 1.0 } else { 0.92 };
-    // A tile is its outline first and then itself, and the tiles of a section
-    // take their turns in order. Each step simply appears.
-    let turns: String = (1..=STAGGERED_TILES)
-        .map(|n| {
-            let tile = format!(".launcher.building .launcher-item:nth-child({}{n})", if n == STAGGERED_TILES { "n+" } else { "" });
-            let outline = (TILE_DELAY_MS + n as f64 * TILE_STAGGER_MS) * motion;
-            format!(
-                "{tile} .launcher-tile, {tile} .launcher-card {{ animation: delos-appear 1ms linear {outline}ms both; }}\n\
-                 {tile} .launcher-tile > image, {tile} .launcher-name, {tile} .launcher-card > * \
-                 {{ animation: delos-appear 1ms linear {}ms both; }}\n",
-                outline + TILE_FILL_MS * motion
-            )
-        })
-        .collect();
-    let frames: String = [
-        ("launcher", "middle", DRAW_MS, FOLD_MS, 0.0, UNDO_DELAY_MS),
-        ("telemetry", "edge", PULL_MS, UNDO_MS, PULL_DELAY_MS, 0.0),
-        ("telemetry-far", "edge-left", PULL_MS, UNDO_MS, PULL_DELAY_MS, 0.0),
-    ]
-    .iter()
-    .map(|(name, build, open, close, open_delay, close_delay)| {
-        delos::assemble_css(palette, &Assembly {
-            name,
-            build,
-            open_ms: open * motion,
-            close_ms: close * motion,
-            open_delay_ms: open_delay * motion,
-            close_delay_ms: close_delay * motion,
-            opacity: glass,
-        })
-    })
-    .collect();
-    format!(
+    let styles = format!(
         r#"
         .launcher {{
             padding: 20px 26px 22px 26px;
@@ -187,12 +214,10 @@ fn stylesheet(palette: &delos::Palette, motion: f64, opaque: bool) -> String {
             font-size: 14px;
             color: {text};
         }}
-        /* Frosted glass, once the board stands. GTK hands this to the
-           compositor, which blurs what is behind it at its own strength; but
-           GTK also draws the blur itself, over the whole of the widget that
-           asks for it, whenever anything in that widget is drawn again (a
-           wing: 10 to 20 ms a frame, measured). So the glass is a widget of
-           its own behind each panel, with nothing in it to change. */
+        /* Frosted glass, once everything stands. It is a widget of its own
+           behind each panel, with nothing in it to change: GTK makes a
+           widget's backdrop blur again whenever anything inside that widget is
+           drawn again (10 to 20 ms a frame for a wing, measured). */
         .delos-glass.settled {{ backdrop-filter: blur(12px); }}
 
         /* the query: a line to type on, in the mono of codes and IDs */
@@ -284,10 +309,6 @@ fn stylesheet(palette: &delos::Palette, motion: f64, opaque: bool) -> String {
             color: {text_faint};
         }}
         {backdrop}
-        {wings}
-        {frames}
-        .launcher.building .launcher-head {{ animation: delos-appear 1ms linear {head}ms both; }}
-        {turns}
         "#,
         frame = delos::frame_css(palette, glass),
         line = rgba(&aqua, 0.34),
@@ -302,16 +323,15 @@ fn stylesheet(palette: &delos::Palette, motion: f64, opaque: bool) -> String {
         card_glow = rgba(&aqua, 0.25),
         foot_line = rgba(&aqua, 0.2),
         backdrop = if opaque { format!("window.delos-shot {{ background-color: {void}; }}") } else { String::new() },
-        wings = wing::css(palette, glass),
-        head = TILE_DELAY_MS * motion,
-    )
+    );
+    enlarge_type(&styles, sizes.type_) + &wing::css(palette, glass, sizes.wings)
 }
 
 struct Widgets {
     window: gtk::Window,
     row: gtk::Box,
-    panel: gtk::Box,
-    stacks: [gtk::Overlay; 3], // each panel over its glass: the left wing, the board, the right wing
+    unrolls: [Unroll; 3], // what brings each panel on screen: the left wing, the board, the right wing
+    glasses: [gtk::Box; 3], // the pane behind each
     query: gtk::Text,
     scroller: gtk::ScrolledWindow,
     sections_box: gtk::Box,
@@ -325,8 +345,11 @@ struct Widgets {
 struct Board {
     widgets: Widgets,
     wings: Wings,
-    aqua: String,
+    palette: delos::Palette,
+    provider: gtk::CssProvider,
+    sizes: Cell<Sizes>, // in force, for the monitor the board last opened on
     motion: f64,
+    opaque: bool,
     pinned: Option<gdk::Monitor>, // a test copy's monitor
     fallback_icon: gio::Icon,
     icon_theme: gtk::IconTheme,
@@ -557,7 +580,7 @@ impl Board {
             widgets.grids[section].invalidate_filter();
             widgets.grids[section].invalidate_sort();
             widgets.blocks[section].set_visible(!shown.is_empty());
-            let aqua = &self.aqua;
+            let aqua = &self.palette["dl_aqua"];
             widgets.heads[section].set_markup(&format!(
                 "<span foreground=\"{aqua}\">■</span>  {}  <span foreground=\"{aqua}\">[</span>{}<span foreground=\"{aqua}\">]</span>",
                 SECTIONS[section].to_uppercase(),
@@ -590,7 +613,7 @@ impl Board {
         let about = new.map(|item| glib::markup_escape_text(if item.detail.is_empty() { &item.name } else { &item.detail }).to_string());
         self.widgets
             .detail
-            .set_markup(&about.map_or(String::new(), |about| format!("<span foreground=\"{}\">\u{25a0}</span>  {about}", self.aqua)));
+            .set_markup(&about.map_or(String::new(), |about| format!("<span foreground=\"{}\">\u{25a0}</span>  {about}", self.palette["dl_aqua"])));
     }
 
     /// Scrolls so that the selected tile is on the board.
@@ -607,24 +630,39 @@ impl Board {
 
     // ---- opening, closing, acting ----------------------------------------
 
-    /// Changes the classes of what unfolds and collapses: the three panels, and the glass behind each.
-    fn restyle(&self, add: &[&str], remove: &[&str]) {
-        let panels = [&self.widgets.panel, &self.wings.side, &self.wings.far_side];
-        let glasses = self.widgets.stacks.iter().filter_map(|stack| stack.child());
-        for surface in panels.into_iter().map(|panel| panel.clone().upcast::<gtk::Widget>()).chain(glasses) {
-            for class in remove {
-                surface.remove_css_class(class);
-            }
-            for class in add {
-                surface.add_css_class(class);
+    /// Frosts the glass behind the panels, or clears it. Frosting is one slow frame (about 10 ms), so it waits
+    /// until nothing moves.
+    fn frost(&self, frosted: bool) {
+        for glass in &self.widgets.glasses {
+            if frosted {
+                glass.add_css_class("settled");
+            } else {
+                glass.remove_css_class("settled");
             }
         }
+    }
+
+    /// Goes where something in a wing leads, and puts the board away.
+    fn open_target(self: &Rc<Self>, target: &state::Target) {
+        match target {
+            state::Target::Url(address) => spawn(&["xdg-open", address]),
+            state::Target::Session(pid) => {
+                let (then, said) = session::go(*pid, false);
+                eprintln!("delos-board: {said}");
+                match then {
+                    Then::Start(argv) => spawn(&argv.iter().map(String::as_str).collect::<Vec<_>>()),
+                    // once the board has let go of the keyboard
+                    Then::Focus(address) => *self.after_close.borrow_mut() = Some(session::focus(&address)),
+                    Then::Nothing => {}
+                }
+            }
+        }
+        self.hide();
     }
 
     fn closed(&self) {
         self.closing_timer.borrow_mut().take();
         self.widgets.window.set_visible(false);
-        self.restyle(&[], &["closing"]);
         self.wings.hidden();
         self.widgets.query.set_text("");
         if let Some(argv) = self.after_close.borrow_mut().take() {
@@ -636,10 +674,14 @@ impl Board {
         if !self.widgets.window.is_visible() || self.closing_timer.borrow().is_some() {
             return;
         }
-        self.restyle(&["closing"], &["settled", "opening", "building"]);
-        let close_ms = UNDO_MS.max(UNDO_DELAY_MS + FOLD_MS) * self.motion;
+        self.frost(false);
+        let ms = ROLL_UP_MS * self.motion;
+        let [host, board, fleet] = &self.widgets.unrolls;
+        board.run(Motion::Close { roll: ms });
+        host.run(Motion::Retract { side: Side::Left, ms });
+        fleet.run(Motion::Retract { side: Side::Right, ms });
         let board = self.clone();
-        let timer = glib::timeout_add_local_once(Duration::from_secs_f64(close_ms / 1000.0), move || board.closed());
+        let timer = glib::timeout_add_local_once(Duration::from_secs_f64(CLOSE_MS * self.motion / 1000.0), move || board.closed());
         *self.closing_timer.borrow_mut() = Some(timer);
     }
 
@@ -671,11 +713,15 @@ impl Board {
         }
         widgets.scroller.vadjustment().set_value(0.0);
         self.fit_monitor();
-        self.restyle(&["opening", "building"], &[]);
         let motion = self.motion;
         lap("laid out");
-        self.wings.shown((PULL_DELAY_MS + PULL_MS * delos::STAND / 100.0) * motion, BAND_MS * motion, BAND_FILL_MS * motion);
+        self.wings.shown(WING_STAND_MS * motion, WING_TEMPO * motion, self.sizes.get().wings);
         lap("wings read");
+        let emerge = |side| Motion::Emerge { side, delay: WING_DELAY_MS * motion, grow: WING_GROW_MS * motion, trace: WING_TRACE_MS * motion };
+        let [host, board, fleet] = &widgets.unrolls;
+        board.run(Motion::Open { hold: HOLD_MS * motion, unroll: UNROLL_MS * motion });
+        host.run(emerge(Side::Left));
+        fleet.run(emerge(Side::Right));
         widgets.window.set_visible(true);
         lap("on its way to the screen");
         widgets.query.grab_focus();
@@ -683,49 +729,47 @@ impl Board {
         self.opened_at.set(Some(Instant::now()));
         let opening = self.opening.get() + 1;
         self.opening.set(opening);
-        let later = |after_ms: f64, add: &'static [&'static str], remove: &'static [&'static str]| {
-            let board = self.clone();
-            glib::timeout_add_local_once(Duration::from_secs_f64(after_ms * motion / 1000.0), move || {
-                if board.opening.get() == opening && board.closing_timer.borrow().is_none() && board.widgets.window.is_visible() {
-                    board.restyle(add, remove);
-                }
-            });
-        };
-        later(DRAW_MS.max(PULL_DELAY_MS + PULL_MS), &[], &["opening"]);
-        // When the last tile and the last part of a wing have had their turn,
-        // the glass frosts. Not before: GTK draws that blur itself, over
-        // whatever is drawn again, and it would cost every frame of the arrival.
-        let tiles = TILE_DELAY_MS + STAGGERED_TILES as f64 * TILE_STAGGER_MS + TILE_FILL_MS;
-        let wings = PULL_DELAY_MS + PULL_MS * delos::STAND / 100.0 + WING_PARTS * BAND_MS + BAND_FILL_MS;
-        later(tiles.max(wings) + 8.0, &["settled"], &[]);
-        later(tiles.max(wings) + 100.0 / motion, &[], &["building"]);
+        let board = self.clone();
+        glib::timeout_add_local_once(Duration::from_secs_f64(FROST_MS * motion / 1000.0), move || {
+            if board.opening.get() == opening && board.closing_timer.borrow().is_none() && board.widgets.window.is_visible() {
+                board.frost(true);
+            }
+        });
     }
 
-    /// Drops the right wing, then the left one too, where the monitor is too narrow.
+    /// Fits the board to the monitor it is about to open on.
+    ///
+    /// Its type and its wings are sized for that monitor's pixels (sizes_for).
+    /// The right wing is dropped, then the left one too, where the monitor is
+    /// too narrow for them.
     fn fit_monitor(&self) {
-        let mut width = 100000.0;
-        if let Some(monitor) = &self.pinned {
-            width = monitor.geometry().width() as f64;
-        } else if let Some(monitors) = hyprctl("monitors") {
-            for monitor in monitors.as_array().into_iter().flatten() {
-                if monitor["focused"].as_bool().unwrap_or(false) {
-                    if let Some(pixels) = monitor["width"].as_f64() {
-                        width = pixels / monitor["scale"].as_f64().filter(|scale| *scale > 0.0).unwrap_or(1.0);
-                    }
-                }
+        // (its width in logical pixels, in millimetres)
+        let monitor = match &self.pinned {
+            Some(monitor) => Some((monitor.geometry().width() as f64, monitor.width_mm() as f64)),
+            None => hyprctl("monitors").and_then(|monitors| {
+                let focused = monitors.as_array()?.iter().find(|monitor| monitor["focused"].as_bool().unwrap_or(false))?;
+                let scale = focused["scale"].as_f64().filter(|scale| *scale > 0.0).unwrap_or(1.0);
+                Some((focused["width"].as_f64()? / scale, focused["physicalWidth"].as_f64().unwrap_or(0.0)))
+            }),
+        };
+        let (width, sizes) = monitor.map_or((100000.0, self.sizes.get()), |(width, mm)| (width, sizes_for(mm / width)));
+        if self.sizes.replace(sizes) != sizes {
+            self.provider.load_from_string(&stylesheet(&self.palette, sizes, self.opaque));
+            for side in [&self.wings.side, &self.wings.far_side] {
+                side.set_size_request(sizes.wing_width(), -1);
             }
         }
         let room = width - BOARD_WIDTH as f64 - 40.0;
-        let wing = (TELEMETRY_WIDTH + GAP) as f64;
-        self.widgets.stacks[2].set_visible(room >= 2.0 * wing);
-        self.widgets.stacks[0].set_visible(room >= wing);
+        let wing = (sizes.wing_width() + GAP) as f64;
+        self.widgets.unrolls[2].set_visible(room >= 2.0 * wing);
+        self.widgets.unrolls[0].set_visible(room >= wing);
     }
 
     fn activate(self: &Rc<Self>, item: Option<Rc<Item>>) {
         let Some(item) = item else { return };
         match &item.target {
             Target::Window(address) => {
-                let focus = vec!["hyprctl".to_string(), "dispatch".to_string(), format!("hl.dsp.focus({{ window = \"address:{address}\" }})")];
+                let focus = session::focus(address);
                 if self.widgets.window.is_visible() {
                     // once the board has let go of the keyboard
                     *self.after_close.borrow_mut() = Some(focus);
@@ -822,14 +866,15 @@ pub fn run_daemon(first_message: Option<Vec<u8>>) -> i32 {
 
     let palette = delos::load_palette();
     let provider = gtk::CssProvider::new();
-    provider.load_from_string(&stylesheet(&palette, motion, opaque));
+    provider.load_from_string(&stylesheet(&palette, Sizes::AS_DRAWN, opaque));
     // Above the user's gtk.css: that file is a whole GTK theme here, and it
     // styles text fields, scrolled areas and flow boxes. Every rule is scoped.
     gtk::style_context_add_provider_for_display(&display, &provider, gtk::STYLE_PROVIDER_PRIORITY_USER + 1);
 
     // ---- the widgets --------------------------------------------------
     let (mut heads, mut grids, mut blocks) = (Vec::new(), Vec::new(), Vec::new());
-    let sections_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    // at the top of its space, at its own height: slack goes under it, not into its cards
+    let sections_box = gtk::Box::builder().orientation(gtk::Orientation::Vertical).valign(gtk::Align::Start).build();
     for columns in COLUMNS {
         let head = gtk::Label::builder().css_classes(["launcher-head"]).xalign(0.0).build();
         let grid = gtk::FlowBox::builder()
@@ -864,6 +909,7 @@ pub fn run_daemon(first_message: Option<Vec<u8>>) -> i32 {
         .propagate_natural_height(true)
         .max_content_height(1000)
         .focusable(false)
+        .vexpand(true)
         .build();
 
     let query = gtk::Text::builder().placeholder_text("windows, apps, actions").hexpand(true).build();
@@ -884,25 +930,34 @@ pub fn run_daemon(first_message: Option<Vec<u8>>) -> i32 {
     panel.append(&scroller);
     panel.append(&foot);
 
-    // a wing on each side: this machine on the left, who is at work on the
-    // right. They are as tall as the board when it is the taller.
-    let wings = Wings::new(&palette);
-    wings.side.set_size_request(TELEMETRY_WIDTH, -1);
-    wings.far_side.set_size_request(TELEMETRY_WIDTH, -1);
-    // each panel stands over a pane of glass of its own size
-    let over_glass = |panel: &gtk::Box| {
-        let glass = gtk::Box::builder().css_classes(["delos-glass"]).build();
-        let stack = gtk::Overlay::builder().child(&glass).build();
-        stack.add_overlay(panel);
-        stack.set_measure_overlay(panel, true);
-        stack
-    };
-    let stacks = [over_glass(&wings.side), over_glass(&panel), over_glass(&wings.far_side)];
-    stacks[1].set_valign(gtk::Align::Start);
-    let row = gtk::Box::new(gtk::Orientation::Horizontal, GAP);
-    for stack in &stacks {
-        row.append(stack);
+    // A wing on each side: this machine on the left, who is at work on the
+    // right. All three are one height, that of the tallest: the board takes up
+    // the slack between its tiles and the line at its foot, so the three frames
+    // end on one line and nothing jumps as you type.
+    let opened: Rc<RefCell<std::rc::Weak<Board>>> = Rc::default(); // the board, once it is made
+    let opening = opened.clone();
+    let wings = Wings::new(&palette, move |target| {
+        let board = opening.borrow().upgrade();
+        if let Some(board) = board {
+            board.open_target(target);
+        }
+    });
+    for side in [&wings.side, &wings.far_side] {
+        side.set_size_request(Sizes::AS_DRAWN.wing_width(), -1); // until a monitor has said how large (fit_monitor)
     }
+    let glasses = [(); 3].map(|_| gtk::Box::builder().css_classes(["delos-glass"]).build());
+    let (red, green, blue) = delos::rgb(&palette["dl_aqua_hi"]);
+    let bright = gdk::RGBA::new(red, green, blue, 1.0);
+    let panels = [&wings.side, &panel, &wings.far_side];
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, GAP);
+    let unrolls = [0, 1, 2].map(|at| {
+        let both = gtk::Overlay::builder().child(&glasses[at]).build();
+        both.add_overlay(panels[at]);
+        both.set_measure_overlay(panels[at], true);
+        let unroll = Unroll::new(&both, bright, STRIP);
+        row.append(&unroll);
+        unroll
+    });
 
     let window = gtk::Window::builder().child(&row).resizable(false).build();
     window.remove_css_class("background"); // the theme paints that class opaque
@@ -920,10 +975,13 @@ pub fn run_daemon(first_message: Option<Vec<u8>>) -> i32 {
     }
 
     let board = Rc::new(Board {
-        widgets: Widgets { window, row, panel, stacks, query, scroller, sections_box, heads, grids, blocks, none, detail },
+        widgets: Widgets { window, row, unrolls, glasses, query, scroller, sections_box, heads, grids, blocks, none, detail },
         wings,
-        aqua: palette["dl_aqua"].clone(),
+        palette,
+        provider,
+        sizes: Cell::new(Sizes::AS_DRAWN),
         motion,
+        opaque,
         pinned,
         fallback_icon: gio::ThemedIcon::new("application-x-executable").upcast(),
         icon_theme: gtk::IconTheme::for_display(&display),
@@ -937,6 +995,7 @@ pub fn run_daemon(first_message: Option<Vec<u8>>) -> i32 {
         closing_timer: RefCell::new(None),
         after_close: RefCell::new(None),
     });
+    *opened.borrow_mut() = Rc::downgrade(&board);
 
     for grid in &board.widgets.grids {
         let activating = board.clone();
@@ -980,13 +1039,32 @@ pub fn run_daemon(first_message: Option<Vec<u8>>) -> i32 {
     match first_message {
         Some(message) => board.handle(&message),
         // Nothing to show yet: get the window's surface and GTK's renderer
-        // made now, so that the first opening does not wait for them.
+        // made now, and the styles for the monitor in use, so that the first
+        // opening does not wait for them.
         None => {
-            let window = board.widgets.window.clone();
-            glib::idle_add_local_once(move || gtk::prelude::WidgetExt::realize(&window));
+            let board = board.clone();
+            glib::idle_add_local_once(move || {
+                board.fit_monitor();
+                gtk::prelude::WidgetExt::realize(&board.widgets.window);
+                board.wings.warm(board.sizes.get().wings);
+            });
         }
     }
     glib::MainLoop::new(None, false).run();
     drop(monitor);
     0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_the_type_by_the_monitor() {
+        assert_eq!(sizes_for(1400.0 / 7680.0), Sizes { wings: 1.3, type_: 1.1 }); // the G9
+        assert_eq!(sizes_for(1600.0 / 1920.0), Sizes::AS_DRAWN); // a television
+        assert_eq!(sizes_for(0.0), Sizes::AS_DRAWN); // one that does not say
+        assert_eq!(sizes_for(f64::NAN), Sizes::AS_DRAWN);
+        assert_eq!(enlarge_type("a { font-size: 14px; } b { font-size: 12px; margin: 2px; }", 1.1), "a { font-size: 15px; } b { font-size: 13px; margin: 2px; }");
+    }
 }

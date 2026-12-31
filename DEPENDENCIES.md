@@ -42,7 +42,8 @@ This document lists the hard dependencies required for neo-mittens to function p
 | **wofi** | Optional | Application launcher | `pacman -S wofi` |
 | **gtk4-layer-shell + python-gobject** | Optional | Volume popup (`powerplant/volume-osd`) | `pacman -S gtk4-layer-shell python-gobject` |
 | **rofi** | Optional | Alternative launcher (X11) | `pacman -S rofi` |
-| **rustup / cargo** | Optional | Build `bnetswitch` (Battle.net account switcher) | `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh` |
+| **gtk4 + gtk4-layer-shell** | Optional | The Super+R board (`delos-shell`) | `pacman -S gtk4 gtk4-layer-shell` |
+| **rustup / cargo** | Optional | Build `delos-shell` (the Super+R board) and `bnetswitch` (Battle.net account switcher) | `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \| sh` |
 | **lutris + wine-staging** | Optional | Runtime for `bnetswitch` (Battle.net under Wine) | `pacman -S lutris wine-staging` |
 
 ## Verification

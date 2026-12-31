@@ -29,7 +29,26 @@ POLL_INTERVAL=2
 # Fleet hold. Empty FLEET_URL disables it. The hold lasts FLEET_HOLD_MIN
 # (foreman caps it at 480) and is extended before it runs out, so a long
 # session stays covered; it is released when the last game exits.
-FLEET_URL="${GAMEWATCHER_FLEET_URL-https://obelisk.taild0c0cc.ts.net/warden/api/fleet/gpu}"
+fleet_url() {
+    local file="${XDG_CONFIG_HOME:-$HOME/.config}/neo-mittens/local.env" line host=${OBELISK_HOST-}
+    if [[ -v GAMEWATCHER_FLEET_URL ]]; then
+        printf '%s' "$GAMEWATCHER_FLEET_URL"
+        return
+    fi
+    if [[ ! -v OBELISK_HOST && -f $file && -r $file ]]; then
+        while IFS= read -r line || [[ -n $line ]]; do
+            if [[ $line == OBELISK_HOST=* ]]; then
+                host=${line#*=}
+                host=${host%$'\r'}
+                break
+            fi
+        done < "$file"
+    fi
+    if [[ -n $host ]]; then
+        printf 'https://%s/warden/api/fleet/gpu' "$host"
+    fi
+}
+FLEET_URL=$(fleet_url)
 FLEET_NODE="${GAMEWATCHER_FLEET_NODE:-$(hostname | tr '[:upper:]' '[:lower:]')}"
 FLEET_HOLD_MIN=240
 FLEET_HELD=0

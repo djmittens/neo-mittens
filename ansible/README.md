@@ -19,7 +19,8 @@ ansible/
     ├── gamemode/             # gamemode.ini + polkit rule + group
     ├── bluetooth/            # BlueZ reconnect policy (headset out of range)
     ├── gamewatcher/          # user service + scripts
-    └── bnetswitch/           # cargo build + symlink
+    ├── bnetswitch/           # cargo build + symlink
+    └── delos_board/          # cargo build of the Super+R board
 ```
 
 ## Run
@@ -74,7 +75,8 @@ ansible-playbook site.yml --ask-become-pass --diff
 | `bluetooth` | BlueZ reconnect policy; restarts bluetoothd and reconnects what was connected |
 | `gamewatcher` | user service + scripts |
 | `bnetswitch` | cargo build + symlink |
-| `user` | gamewatcher + bnetswitch (user-side stuff) |
+| `delos_board` | cargo build of the Super+R board |
+| `user` | gamewatcher + bnetswitch + delos_board (user-side stuff) |
 
 ## Adding a game to gamewatcher
 

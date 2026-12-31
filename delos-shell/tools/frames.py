@@ -1,13 +1,14 @@
 """frames.py LOG: reads GTK's frame log of a twin run (GDK_DEBUG=frames) and reports each opening and closing.
 
 For an opening: how long after the command its first frame came, and over the
-motion itself (the first 225 ms, when the frames stand and everything has
-arrived): frames, rate, the worst gap between two frames and how many frames
+motion itself (until the last instrument of the wings stands: src/board.rs's
+times): frames, rate, the worst gap between two frames and how many frames
 were late. Then the single frames that follow (the glass frosting, a blink, a
 refresh) with how long each took to produce.
 """
 import re, sys, time
-MOTION_MS = 225
+MOTION_MS = 560
+CLOSE_MS = 92
 events, mark = [], None
 for line in open(sys.argv[1], errors="replace"):
     if line.startswith("MARK"):
@@ -30,7 +31,7 @@ for event in events:
         day = time.localtime(event["at"])
         asked = day.tm_hour * 3600 + day.tm_min * 60 + day.tm_sec + event["at"] % 1
         late = f"first frame {1000 * (first - asked):4.0f} ms after the command; "
-    span = MOTION_MS if event["name"].startswith("open") else 125
+    span = MOTION_MS if event["name"].startswith("open") else CLOSE_MS
     moving = [frame for frame in frames[1:] if 1000 * (frame[0] - first) <= span]
     gaps = [frame[1] for frame in moving]
     work = [frame[2] for frame in moving if frame[2] is not None]

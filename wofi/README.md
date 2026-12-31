@@ -22,7 +22,7 @@ Files
 - run.sh: Run a shell command; earlier commands are offered, newest first.
 - applications/: Actions that show up in the launcher as entries (emoji, calculator, run, audio output, screenshots, colour picker, power). Bootstrap links the folder into `~/.local/share/applications/wofi-sys`.
 
-The launcher itself (Super+R) is no longer wofi: `powerplant/launcher` is a board of tiles (open windows, apps, and the actions above). The menus that remain here start wofi through `powerplant/wofi-menu`, which allows one menu at a time: a menu's key pressed again closes it.
+The launcher itself (Super+R) is no longer wofi: `delos-board` (in ../delos-shell) is a board of tiles (open windows, apps, and the actions above). The menus that remain here start wofi through `powerplant/wofi-menu`, which allows one menu at a time: a menu's key pressed again closes it.
 
 Dependencies
 - Required: wofi
@@ -58,7 +58,7 @@ Keybindings (Ctrl+n/p, Ctrl+c)
 - If you need more Emacs-like editing in the entry, you can also enable the GTK Emacs key theme globally via `~/.config/gtk-3.0/settings.ini`.
 
 Hyprland example binds
-- `bind = $mainMod, R, exec, launcher`
+- `bind = $mainMod, R, exec, delos-board`
 - `bind = $mainMod, e, exec, ~/.config/wofi/emoji.sh`  # type emoji if wtype installed
 - `bind = $mainMod, c, exec, ~/.config/wofi/calc.sh`
 - `bind = $mainMod, v, exec, ~/.config/wofi/clipboard.sh`

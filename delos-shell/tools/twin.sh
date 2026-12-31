@@ -1,28 +1,32 @@
 #!/bin/sh
-# twin.sh start|stop|run ARGS...|frames [CYCLES]|shot OUT.png [QUERY]|mem
+# twin.sh start|stop|run ARGS...|frames [CYCLES]|shot OUT.png [QUERY]|mem|try [SECONDS]
 #
 # A test copy of the board that can run beside the real one: its own runtime
 # directory (own socket and lock, so the real key never reaches it), stand-ins
 # for hyprctl and uwsm-app first on PATH (no windows listed, nothing really
 # launched; what it would have run is logged), never taking the keyboard, and
-# pinned to one monitor (TWIN_MONITOR, default DP-2) whatever has the focus.
-# No keys are ever sent to it.
+# pinned to one monitor (TWIN_MONITOR, default the one with the focus when it
+# starts). No keys are ever sent to it.
 #
 #   frames  opens and closes it CYCLES times with GTK's frame log on, and
 #           reports the pacing (tools/frames.py)
 #   shot    photographs the board alone: its glass and the ground behind it
 #           are made opaque first, so nothing of the desktop is in the picture
+#   try     opens a copy that does take the keyboard and does list the real
+#           windows and start the real things, to try its keys by hand; stopped
+#           after SECONDS (default 45), so a fault in its key handling cannot
+#           hold the keyboard for longer
 #
 # Whoever calls this must not spell the copy's path on the command line:
 # `stop` finds it with pkill -f.
 here=$(dirname "$(realpath "$0")")
 T="${TMPDIR:-/tmp}/delos-board-twin"
 real_runtime=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+monitor=${TWIN_MONITOR:-$(hyprctl monitors -j | jq -r '.[] | select(.focused) | .name')}
 twin() {
   XDG_RUNTIME_DIR="$real_runtime/delos-board-twin" WAYLAND_DISPLAY="$real_runtime/${WAYLAND_DISPLAY:-wayland-1}" \
-    XDG_CACHE_HOME="$T/cache" PATH="$T/fake:$PATH" DELOS_BOARD_TEST=1 DELOS_BOARD_MONITOR="${TWIN_MONITOR:-DP-2}" "$@"
+    XDG_CACHE_HOME="$T/cache" PATH="$T/fake:$PATH" DELOS_BOARD_TEST=1 DELOS_BOARD_MONITOR="$monitor" "$@"
 }
-on_screen() { hyprctl layers | grep -c 'namespace: launcher'; }
 stop() { pkill -f 'delos-board-twin/delos-boar[d]'; sleep 0.3; }
 start() {
   stop
@@ -65,5 +69,11 @@ case "$1" in
     sleep 0.4
     stop
     ;;
-  *) sed -n 2,16p "$0" ;;
+  try)
+    mkdir -p "$T" "$real_runtime/delos-board-twin"; chmod 700 "$real_runtime/delos-board-twin"
+    cp "$here/../target/release/delos-board" "$T/delos-board"
+    XDG_RUNTIME_DIR="$real_runtime/delos-board-twin" WAYLAND_DISPLAY="$real_runtime/${WAYLAND_DISPLAY:-wayland-1}" \
+      timeout "${2:-45}" "$T/delos-board" show
+    ;;
+  *) sed -n 2,21p "$0" ;;
 esac

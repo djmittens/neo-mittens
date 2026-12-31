@@ -3,10 +3,10 @@
 //! Three sources, each read without blocking for long:
 //!   HostSampler      CPU, memory, GPU, disk and network of this machine;
 //!   claude_sessions  the Claude Code sessions running here and their state;
-//!   FleetPoller      the obelisk fleet as this node sees it (foreman, warden, CI).
+//!   FleetPoller      the obelisk fleet as this node sees it (foreman, dispatch),
+//!                    over obelisk.rs.
 //!
-//! Nothing here needs GTK: these return the plain data of state.rs. Ported
-//! from powerplant/telemetry.py.
+//! These return the plain data of state.rs.
 
 use std::collections::HashMap;
 use std::fs;
@@ -18,7 +18,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 
-use crate::state::{Agent, Fleet, FleetInfo, Gpu, Host, Llm, Needs, Node, Session, Shift, Trends, Unit, HISTORY, TREND_SECONDS};
+use crate::obelisk::{Obelisk, Unreachable};
+use crate::state::{Agent, Fleet, FleetInfo, Gpu, Host, Models, Need, Needs, Node, Session, Shift, Trends, Unit, HISTORY, TREND_SECONDS};
 
 fn read(path: impl AsRef<Path>) -> String {
     fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()).unwrap_or_default()
@@ -28,7 +29,7 @@ fn unix_now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_secs_f64()).unwrap_or(0.0)
 }
 
-fn home() -> PathBuf {
+pub fn home() -> PathBuf {
     PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
 }
 
@@ -333,7 +334,7 @@ impl Sessions {
             if status == "idle" && held < fresh {
                 status = "waiting".into();
             }
-            sessions.push(Session { name, status, held, title, doing });
+            sessions.push(Session { name, pid: Some(pid), status, held, title, doing });
         }
         let order = |session: &Session| match session.status.as_str() {
             "busy" => 0,
@@ -348,45 +349,42 @@ impl Sessions {
 // ---- the fleet -------------------------------------------------------------------
 
 const QUICK_SECONDS: f64 = 6.0;
-const SHIFT_SECONDS: f64 = 60.0;
-const NEEDS_SECONDS: f64 = 300.0;
-const LLM_WINDOW_MINUTES: u64 = 15;
+const NEEDS_SECONDS: f64 = 120.0;
 
 #[derive(Default)]
 struct Gathered {
-    units: Vec<Unit>,  // the fleet's open workspaces
-    found: FleetInfo,  // what the quick sources said last
+    units: Vec<Unit>, // the fleet's open workspaces
+    found: FleetInfo, // what the quick sources said last
     quick_running: bool,
     quick_at: Option<Instant>,
-    slow_running: bool,
-    shift_at: Option<Instant>,
+    needs_running: bool,
     needs_at: Option<Instant>,
-    shift: Option<(Shift, Instant)>, // dispatch's last answers, and when each was got
-    needs: Option<(Needs, Instant)>,
-    quota: Vec<(String, f64, f64)>,
+    needs: Option<(Needs, Instant)>, // what waits on a person, as last told
+    needs_fault: Option<String>,
 }
 
 /// The obelisk fleet as this node sees it.
 ///
-/// Its sources are requests and commands that can take a while, so poll()
-/// gathers on threads and state() hands out the last result.
+/// Its sources are requests that can take a while, so poll() gathers on
+/// threads and state() hands out the last result. obelisk.rs holds the ways to
+/// them and what each is opened with. What is near is asked first: this node's
+/// own foreman for its models, the node agent's door for the nodes.
 ///
-/// The fleet's own state comes from the fleet's host, over the address this
-/// node enrolled with. Two kinds of source there:
-///   - warden answers from what it already holds, in a tenth of a second:
-///     the workspaces and their masons, foreman's nodes and GPU queue.
-///     These are asked every few seconds while the board is up.
-///   - dispatch works its answer out on request. The live shift takes it one
-///     to five seconds and the list of what waits on a human six to twelve,
-///     so these are asked rarely and their last answer is kept.
+/// Two paces:
+///   - foreman and dispatch's live shift (with its workspaces) answer in a
+///     quarter of a second at most, and are asked every few seconds while the
+///     board is up;
+///   - what waits on a person is partly in dispatch's control graph, which
+///     takes it two seconds to work out, so that is asked rarely and the last
+///     answer is kept. Until the first one the panel says it is asking, not
+///     that nothing waits.
 ///
-/// The rest is read on this machine. On a machine outside the fleet
-/// "reachable" stays None and only what is local is filled in.
+/// A source that does not answer is one of the faults, and the others are
+/// shown all the same.
 #[derive(Clone)]
 pub struct FleetPoller {
     gathered: Arc<Mutex<Gathered>>,
-    base: Option<String>,
-    host: Option<String>,
+    obelisk: Arc<Obelisk>,
     node_id: String,
 }
 
@@ -396,192 +394,181 @@ fn due(at: Option<Instant>, seconds: f64) -> bool {
 
 impl FleetPoller {
     pub fn new() -> Self {
-        let mut poller = FleetPoller {
+        FleetPoller {
             gathered: Arc::default(),
-            base: None,
-            host: None,
-            node_id: read("/proc/sys/kernel/hostname").trim().to_string(),
-        };
-        // {"id": ..., "warden": "https://host:port"}
-        let node: Value = serde_json::from_str(&read(home().join(".config/warden-agent/node.json"))).unwrap_or(Value::Null);
-        if let Some((scheme, rest)) = node["warden"].as_str().and_then(|url| url.split_once("://")) {
-            let hostname = rest.split(['/', ':']).next().unwrap_or("");
-            if !scheme.is_empty() && !hostname.is_empty() {
-                // the web API is on the default port of the same host
-                poller.base = Some(format!("{scheme}://{hostname}/warden/api"));
-                poller.host = Some(hostname.split('.').next().unwrap_or(hostname).to_string());
-                if let Some(id) = node["id"].as_str().filter(|id| !id.is_empty()) {
-                    poller.node_id = id.to_string();
-                }
-                poller.gathered.lock().unwrap().found =
-                    FleetInfo { reachable: Some(false), host: poller.host.clone(), error: Some("asking".into()), ..FleetInfo::default() };
-            }
+            obelisk: Arc::new(Obelisk::new()),
+            node_id: read("/proc/sys/kernel/hostname").trim().to_lowercase(),
         }
-        poller
     }
 
     /// What the fleet panel draws, but for the sessions: this node's name, the open workspaces, and the fleet's services.
     pub fn state(&self) -> Fleet {
         let gathered = self.gathered.lock().unwrap();
         let mut fleet = gathered.found.clone();
-        // dispatch's last answers, marked with their age once they are old
-        fleet.shift = gathered.shift.as_ref().map(|(shift, got)| {
-            let age = got.elapsed().as_secs_f64();
-            Shift { age: (age > 3.0 * SHIFT_SECONDS).then_some(age), ..shift.clone() }
-        });
+        let reachable = fleet.reachable == Some(true);
         fleet.needs = gathered.needs.as_ref().map(|(needs, got)| {
             let age = got.elapsed().as_secs_f64();
+            // the last answer, marked with its age once it is old
             Needs { age: (age > 3.0 * NEEDS_SECONDS).then_some(age), ..needs.clone() }
         });
-        fleet.quota = gathered.quota.clone();
+        if let (Some(fault), Some(_)) = (&gathered.needs_fault, &fleet.shift) {
+            // without a shift, dispatch as a whole is among the faults already
+            fleet.faults.push(("dispatch/needs".into(), fault.clone()));
+        }
         Fleet {
             node: self.node_id.clone(),
             sessions: Vec::new(),
-            workspaces: if fleet.reachable == Some(true) { gathered.units.clone() } else { Vec::new() },
+            workspaces: if reachable { gathered.units.clone() } else { Vec::new() },
             fleet,
+            now: unix_now(),
         }
     }
 
     /// Gathers again whatever is due. Returns at once.
     pub fn poll(&self) {
+        if self.obelisk.name().is_none() { return; }
         let mut gathered = self.gathered.lock().unwrap();
         if !gathered.quick_running && due(gathered.quick_at, QUICK_SECONDS) {
             gathered.quick_running = true;
             gathered.quick_at = Some(Instant::now());
             let poller = self.clone();
-            std::thread::spawn(move || poller.gather_quick());
+            std::thread::spawn(move || {
+                let (found, units) = poller.gather();
+                let mut gathered = poller.gathered.lock().unwrap();
+                gathered.found = found;
+                gathered.units = units;
+                gathered.quick_running = false;
+                let first = gathered.needs_at.is_none();
+                drop(gathered);
+                if first {
+                    poller.poll(); // the host is known now: what waits can be asked, before the first opening
+                }
+            });
         }
-        if self.base.is_some()
-            && !gathered.slow_running
-            && (due(gathered.shift_at, SHIFT_SECONDS) || due(gathered.needs_at, NEEDS_SECONDS))
-        {
-            gathered.slow_running = true;
+        if self.obelisk.web().is_some() && !gathered.needs_running && due(gathered.needs_at, NEEDS_SECONDS) {
+            gathered.needs_running = true;
+            gathered.needs_at = Some(Instant::now());
             let poller = self.clone();
-            std::thread::spawn(move || poller.gather_slow());
+            std::thread::spawn(move || {
+                let needs = poller.gather_needs();
+                let mut gathered = poller.gathered.lock().unwrap();
+                match needs {
+                    Ok(needs) => {
+                        gathered.needs = Some((needs, Instant::now()));
+                        gathered.needs_fault = None;
+                    }
+                    Err(error) => gathered.needs_fault = Some(error.to_string()), // the last answer stays, and shows its age
+                }
+                gathered.needs_running = false;
+            });
         }
     }
 
-    fn gather_quick(&self) {
-        let mut found = FleetInfo { reachable: None, host: self.host.clone(), ..FleetInfo::default() };
-        let mut units = None;
-        if self.base.is_some() {
-            let asked = (|| -> Result<(Value, Value, Value), String> {
-                Ok((self.fetch("/workspaces", 5)?, self.fetch("/fleet/healthz", 5)?, self.fetch("/fleet/sched", 5)?))
-            })();
-            match asked {
-                Ok((workspaces, health, schedule)) => {
-                    units = Some(open_units(&workspaces));
-                    found.reachable = Some(true);
-                    found.ok = health["ok"].as_bool().unwrap_or(false);
-                    found.vram_free = match &health["vram_free_total"] {
-                        Value::String(free) => Some(free.clone()),
-                        Value::Null => None,
-                        other => Some(other.to_string()),
-                    };
-                    found.version = health["update_channel"]["version"].as_str().map(str::to_string);
-                    found.nodes = nodes(&health, &schedule);
-                    (found.leases, found.waiting) = queue(&schedule);
-                }
-                Err(error) => {
-                    // off the tailnet, or the fleet's host is down
-                    found.reachable = Some(false);
-                    found.error = Some(error.chars().take(44).collect());
-                }
-            }
+    /// Asks the quick sources: what they said, and the open workspaces.
+    fn gather(&self) -> (FleetInfo, Vec<Unit>) {
+        let mut found = FleetInfo { host: self.obelisk.name().map(str::to_owned), agent: agent(), ..FleetInfo::default() };
+        match self.obelisk.front("/node") {
+            Ok(node) => found.models = node.as_ref().map(models),
+            Err(error) => found.faults.push((format!("{}/foreman", self.node_id), error.to_string())),
         }
-        found.agent = agent();
-        found.ci = ci_jobs();
-        found.llm = llm();
-        let mut gathered = self.gathered.lock().unwrap();
-        if let Some(units) = units {
-            gathered.units = units;
+        match self.obelisk.locate() {
+            Ok(true) => {}
+            Ok(false) => return (found, Vec::new()),
+            Err(error) => return (FleetInfo { reachable: Some(false), error: Some(error.to_string()), ..found }, Vec::new()),
         }
-        gathered.found = found;
-        gathered.quick_running = false;
-    }
-
-    fn gather_slow(&self) {
-        let (shift_due, needs_due) = {
-            let mut gathered = self.gathered.lock().unwrap();
-            let asked = (due(gathered.shift_at, SHIFT_SECONDS), due(gathered.needs_at, NEEDS_SECONDS));
-            let now = Some(Instant::now());
-            if asked.0 {
-                gathered.shift_at = now;
-            }
-            if asked.1 {
-                gathered.needs_at = now;
-            }
-            asked
+        let mut ask = |part: &str, answer: Result<Value, Unreachable>| {
+            answer.map_err(|error| found.faults.push((part.into(), error.to_string()))).ok()
         };
-        if shift_due {
-            // on a failure the last answer stays, and shows its age
-            if let Ok(live) = self.fetch("/shift/live", 20) {
-                let mut gathered = self.gathered.lock().unwrap();
-                gathered.shift = Some((shift(&live), Instant::now()));
-                gathered.quota = quota(&live);
-            }
+        let health = ask("foreman", self.obelisk.health());
+        let schedule = ask("foreman/sched", self.obelisk.foreman("/sched"));
+        let live = ask("dispatch", self.obelisk.dispatch("/shift/live", 10));
+        if health.is_none() && schedule.is_none() && live.is_none() {
+            let error = found.faults.pop().map(|(_, reason)| reason);
+            return (FleetInfo { reachable: Some(false), error, ..found }, Vec::new());
         }
-        if needs_due {
-            if let Ok(reply) = self.fetch("/shift/needs", 30) {
-                self.gathered.lock().unwrap().needs = Some((needs(&reply), Instant::now()));
-            }
+        found.reachable = Some(true);
+        found.forge = self.forge();
+        let (health, schedule) = (health.unwrap_or_default(), schedule.unwrap_or_default());
+        found.ok = health["ok"].as_bool().unwrap_or(false);
+        found.vram_free = health["vram_free_total"].as_str().map(str::to_string);
+        found.version = health["update_channel"]["version"].as_str().map(str::to_string);
+        found.nodes = nodes(&health, &schedule);
+        (found.leases, found.waiting) = queue(&schedule);
+        let mut units = Vec::new();
+        if let Some(live) = live {
+            found.shift = Some(shift(&live));
+            found.quota = quota(&live);
+            units = open_units(&live["workspaces"]);
         }
-        self.gathered.lock().unwrap().slow_running = false;
+        (found, units)
     }
 
-    fn fetch(&self, path: &str, timeout: u64) -> Result<Value, String> {
-        let base = self.base.as_deref().ok_or("no fleet")?;
-        let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(timeout)).build();
-        let reply = agent.get(&format!("{base}{path}")).call().map_err(|error| match error {
-            ureq::Error::Status(code, _) => format!("HTTP {code}"),
-            ureq::Error::Transport(transport) => transport.message().unwrap_or("unreachable").to_string(),
-        })?;
-        reply.into_json().map_err(|error| error.to_string())
+    fn gather_needs(&self) -> Result<Needs, Unreachable> {
+        let reply = self.obelisk.dispatch("/shift/needs", 10)?;
+        let graph = self.obelisk.dispatch("/control/graph?exceptions_only=1", 30)?;
+        Ok(needs(&reply, &graph, &self.forge().unwrap_or_default()))
     }
+
+    /// Where the fleet's repositories have their pages.
+    fn forge(&self) -> Option<String> {
+        self.obelisk.web().map(|web| format!("{web}/gitea/workshop"))
+    }
+}
+
+fn text(value: &Value) -> String {
+    value.as_str().unwrap_or("").to_string()
+}
+
+fn words(value: &Value) -> String {
+    value.as_str().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn number(digits: &str) -> Option<i64> {
+    digits.parse().ok().filter(|number| *number > 0)
 }
 
 /// The open workspaces, in the order of their tickets, each with what its mason is doing.
 fn open_units(workspaces: &Value) -> Vec<Unit> {
     let now = unix_now();
-    let text = |value: &Value| value.as_str().unwrap_or("").to_string();
+    let first = |values: &[&Value]| values.iter().map(|value| text(value)).find(|word| !word.is_empty());
     let mut units: Vec<Unit> = workspaces
         .as_array()
         .into_iter()
         .flatten()
         .filter(|workspace| workspace["state"] == "active")
         .map(|workspace| {
-            let (activity, pulse) = (&workspace["activity"], &workspace["pulse"]);
-            // what it is for: a ticket, else a pull request, else its kind ("session")
-            let ticket = workspace["ticket_number"].as_i64().filter(|ticket| *ticket != 0);
-            let pull = text(&workspace["pr"]).rsplit('/').next().unwrap_or("").to_string();
-            let ident = match ticket {
-                Some(ticket) => ticket.to_string(),
-                None if !pull.is_empty() && pull.chars().all(|c| c.is_ascii_digit()) => format!("P{pull}"),
-                None => {
-                    let kind = [text(&workspace["kind"]), text(&workspace["repo"]), "?".to_string()]
-                        .into_iter()
-                        .find(|word| !word.is_empty())
-                        .unwrap_or_default();
-                    kind.chars().take(3).collect::<String>().to_uppercase()
-                }
+            let pulse = &workspace["pulse"];
+            // what it is for: a ticket (which its branch names too), else a pull request, else its kind ("session")
+            let ticket = workspace["ticket_number"]
+                .as_i64()
+                .filter(|ticket| *ticket > 0)
+                .or_else(|| number(workspace["branch"].as_str()?.strip_prefix("issue-")?));
+            let pull = number(text(&workspace["pr"]).rsplit('/').next().unwrap_or(""));
+            let ident = match (ticket, pull) {
+                (Some(ticket), _) => ticket.to_string(),
+                (None, Some(pull)) => format!("P{pull}"),
+                _ => first(&[&workspace["kind"], &workspace["repo"]]).unwrap_or("?".into()).chars().take(3).collect::<String>().to_uppercase(),
             };
-            let tool = [text(&pulse["tool"]), text(&workspace["turn"])].into_iter().find(|word| !word.is_empty()).unwrap_or_default();
-            let arg = match &pulse["arg"] {
-                Value::String(arg) => arg.clone(),
-                Value::Null => String::new(),
-                other => other.to_string(),
-            };
+            let turn = text(&workspace["turn"]);
             Unit {
-                key: Some(text(&workspace["slug"])).filter(|slug| !slug.is_empty()).unwrap_or_else(|| ident.clone()),
-                mason: Some(text(&workspace["mason"])).filter(|mason| !mason.is_empty()).unwrap_or_else(|| "?".into()),
+                key: first(&[&workspace["slug"]]).unwrap_or_else(|| ident.clone()),
+                mason: first(&[&workspace["mason"]]).unwrap_or_else(|| "?".into()),
                 ticket,
-                ident: Some(ident),
-                repo: text(&workspace["repo"]),
-                state: Some(text(&activity["state"])).filter(|state| !state.is_empty()).unwrap_or_else(|| "idle".into()),
-                held: (now - activity["since"].as_f64().filter(|since| *since != 0.0).unwrap_or(now)).max(0.0),
-                step: pulse["step"].as_i64(),
-                tool,
-                arg: arg.split_whitespace().collect::<Vec<_>>().join(" "),
+                pull,
+                ident,
+                repo: first(&[&workspace["repo"], &workspace["unit"]]).unwrap_or_default(), // a host session has a machine instead
+                state: match turn.as_str() {
+                    _ if turn == "error" || !text(&workspace["last_failure"]).is_empty() || workspace["last_failure"].is_object() => "error",
+                    "" => "open",
+                    "idle" => "idle",
+                    "waiting" => "waiting",
+                    _ => "working",
+                }
+                .into(),
+                held: (now - workspace["since"].as_f64().filter(|since| *since != 0.0).unwrap_or(now)).max(0.0),
+                step: pulse["step"].as_i64().filter(|step| *step != 0),
+                tool: text(&pulse["tool"]),
+                arg: words(&pulse["arg"]),
             }
         })
         .collect();
@@ -602,24 +589,59 @@ fn shift(live: &Value) -> Shift {
         masons: live["masons"].as_array().map_or(0, |masons| masons.len() as u64),
         queued: live["plan"]["queue"].as_array().map_or(0, |queue| queue.len() as u64),
         closed: live["closed"].as_u64().unwrap_or(0),
-        age: None,
     }
 }
 
-/// What waits on a human: how many things, and of which kinds, the commonest first.
-fn needs(reply: &Value) -> Needs {
-    let mut kinds: Vec<(String, u64)> = Vec::new();
-    for item in reply["items"].as_array().into_iter().flatten() {
-        let kind = item["kind"].as_str().unwrap_or("other").replace('_', " ");
-        match kinds.iter_mut().find(|(known, _)| *known == kind) {
-            Some((_, count)) => *count += 1,
-            None => kinds.push((kind, 1)),
+/// What waits on a person, the fleet's own order of urgency kept.
+///
+/// Two things do. A ticket dispatch has shelved, until someone takes it off
+/// the shelf. And an andon that dispatch could give to no mason, because it
+/// takes access none of them has: those are left to a "session", which is
+/// whoever sits at a machine. The andons that went to another mason are the
+/// fleet's own business and not in the list.
+fn needs(reply: &Value, graph: &Value, forge: &str) -> Needs {
+    let mut shelved: Vec<&Value> = reply["items"].as_array().into_iter().flatten().collect();
+    let order = |item: &Value| (item["severity"].as_f64().unwrap_or(99.0), item["since"].as_f64().unwrap_or(0.0));
+    shelved.sort_by(|one, other| order(one).partial_cmp(&order(other)).unwrap_or(std::cmp::Ordering::Equal));
+    let mut items: Vec<Need> = shelved
+        .into_iter()
+        .map(|item| Need {
+            kind: item["kind"].as_str().unwrap_or("other").to_string(),
+            about: text(&item["ref"]),
+            title: words(&item["title"]),
+            since: item["since"].as_f64(),
+            href: text(&item["action"]["href"]),
+        })
+        .collect();
+    for node in graph["nodes"].as_array().into_iter().flatten() {
+        let meta = &node["meta"];
+        if node["kind"] != "andon" || meta["helper_kind"] != "session" {
+            continue;
         }
+        // some name the owner too: "workshop/obelisk#5011"
+        let named = [&node["item"], &meta["ref"]].into_iter().find_map(|name| name.as_str().filter(|name| !name.is_empty())).unwrap_or("");
+        let about = named.rsplit('/').next().unwrap_or("");
+        let page = about.split_once('#').and_then(|(repo, ticket)| Some(format!("{forge}/{repo}/issues/{}", number(ticket)?)));
+        items.push(Need {
+            kind: "andon".into(),
+            about: about.to_string(),
+            title: words(&node["label"]),
+            since: gtk::glib::DateTime::from_iso8601(node["since"].as_str().unwrap_or(""), None).ok().map(|since| since.to_unix() as f64),
+            href: page.unwrap_or_default(),
+        });
     }
-    let total = kinds.iter().map(|(_, count)| count).sum();
-    kinds.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-    kinds.truncate(4);
-    Needs { total, kinds, age: None }
+    Needs { items, age: None }
+}
+
+/// What this node's own foreman says of its card.
+fn models(node: &Value) -> Models {
+    let runtimes = node["runtimes"].as_array().into_iter().flatten();
+    let loaded = runtimes
+        .flat_map(|runtime| runtime["loaded"].as_array().into_iter().flatten())
+        .filter_map(|model| model["model"].as_str().or(model["name"].as_str()).map(str::to_string))
+        .collect();
+    let (leases, waiting) = queue(&node["queue"]);
+    Models { loaded, leases, waiting }
 }
 
 /// The short reason at the end of a runtime's "NOT READY: ...: connection refused [...]" line.
@@ -649,7 +671,8 @@ fn nodes(health: &Value, schedule: &Value) -> Vec<Node> {
         node(&mut found, machine).runtimes.push((runtime.to_string(), ok, said));
     }
     for entry in schedule.as_array().into_iter().flatten() {
-        let at = node(&mut found, entry["node"].as_str().unwrap_or(""));
+        let Some(machine) = entry["node"].as_str().filter(|name| !name.is_empty()) else { continue }; // the hosted models' queues
+        let at = node(&mut found, machine);
         at.holder = [&entry["hold_by"], &entry["current"]].into_iter().find_map(|who| who.as_str().filter(|who| !who.is_empty())).map(str::to_string);
         at.waiting = entry["queued"].as_array().into_iter().flatten().map(|queue| queue["waiting"].as_u64().filter(|n| *n != 0).unwrap_or(1)).sum();
     }
@@ -685,7 +708,7 @@ fn quota(live: &Value) -> Vec<(String, f64, f64)> {
 }
 
 /// Runs a command and returns what it printed, or None when it cannot be run or takes over four seconds.
-fn run(argv: &[&str]) -> Option<String> {
+pub fn run(argv: &[&str]) -> Option<String> {
     let mut child = Command::new(argv[0]).args(&argv[1..]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let mut output = child.stdout.take()?;
     let reader = std::thread::spawn(move || {
@@ -715,11 +738,9 @@ fn monotonic() -> f64 {
     time.tv_sec as f64 + time.tv_nsec as f64 / 1e9
 }
 
-/// Whether this machine's fleet agent is running, and for how long. None where there is none.
+/// Whether this machine is joined to the fleet's cluster, and for how long. None where it is no node.
 fn agent() -> Option<Agent> {
-    let state = run(&[
-        "systemctl", "--user", "show", "warden-agent.service", "--property=ActiveState,ActiveEnterTimestampMonotonic,LoadState",
-    ])?;
+    let state = run(&["systemctl", "show", "k3s-agent.service", "--property=ActiveState,ActiveEnterTimestampMonotonic,LoadState"])?;
     let fields: HashMap<&str, &str> = state.lines().filter_map(|line| line.split_once('=')).collect();
     if fields.get("LoadState") != Some(&"loaded") {
         return None;
@@ -733,55 +754,48 @@ fn agent() -> Option<Agent> {
     })
 }
 
-/// The CI jobs running on this machine, one container each, as "workflow/job 3m".
-fn ci_jobs() -> Option<Vec<String>> {
-    let reply = run(&["podman", "ps", "--format", "{{.Names}}\t{{.RunningFor}}"])?;
-    Some(
-        reply
-            .lines()
-            .filter_map(|line| {
-                // GITEA-ACTIONS-TASK-<n>-WORKFLOW-<workflow>-JOB-<job>-<16 or more hex digits>\t<running for>
-                let (name, running) = line.split_once('\t')?;
-                let rest = name.strip_prefix("GITEA-ACTIONS-TASK-")?;
-                let (task, rest) = rest.split_once("-WORKFLOW-")?;
-                let (workflow, rest) = rest.split_once("-JOB-")?;
-                let (job, tail) = rest.rsplit_once('-')?;
-                let hex = |c: char| c.is_ascii_digit() || ('a'..='f').contains(&c);
-                if task.is_empty() || !task.chars().all(|c| c.is_ascii_digit()) || tail.len() < 16 || !tail.chars().all(hex) {
-                    return None;
-                }
-                let running = running.strip_suffix(" ago").unwrap_or(running).replace("About ", "").replace("Less than ", "<");
-                Some(format!("{workflow}/{job} {running}"))
-            })
-            .collect(),
-    )
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
 
-/// The local language model: how fast it answers and how busy it is. None if it has not answered lately.
-///
-/// Read from the journal of the companion-lab container, where the strata
-/// engine reports every answer it finishes:
-///     [strata] done: 105 tokens in 10 s (85.2 tok/s) ...
-fn llm() -> Option<Llm> {
-    let since = format!("-{LLM_WINDOW_MINUTES} min");
-    let reply = run(&[
-        "journalctl", "-b", "-t", "companion-lab", "--no-pager", "-o", "short-unix", "--since", &since, "-g", r"\[strata\] done: ",
-    ])?;
-    let answers: Vec<(f64, f64)> = reply
-        .lines()
-        .filter_map(|line| {
-            let stamp: f64 = line.split_whitespace().next()?.parse().ok()?;
-            let done = &line[line.find("[strata] done: ")?..];
-            let speed = done[done.find('(')? + 1..].split(" tok/s)").next()?.parse().ok()?;
-            Some((stamp, speed))
-        })
-        .collect();
-    let last = answers.last()?;
-    let recent: Vec<f64> = answers.iter().rev().take(10).map(|(_, speed)| *speed).collect();
-    Some(Llm {
-        speed: recent.iter().sum::<f64>() / recent.len() as f64,
-        answers: answers.len() as u64,
-        last: unix_now() - last.0,
-        window: LLM_WINDOW_MINUTES,
-    })
+    #[test]
+    fn reads_the_workspaces_of_a_shift() {
+        let units = open_units(&json!([
+            {"slug": "s-1", "state": "active", "kind": "session", "unit": "redbox", "mason": "pip"},
+            {"slug": "b", "state": "active", "repo": "obelisk", "branch": "issue-923", "turn": "running",
+             "pulse": {"step": 4, "tool": "Bash", "arg": "go  test\n./..."}},
+            {"slug": "a", "state": "active", "repo": "obelisk", "ticket_number": 12, "turn": "idle"},
+            {"slug": "c", "state": "active", "repo": "labyrinth", "pr": "https://x/pulls/7", "turn": "waiting"},
+            {"slug": "gone", "state": "paused", "ticket_number": 1},
+        ]));
+        let said: Vec<_> = units.iter().map(|unit| (unit.ident.as_str(), unit.state.as_str(), unit.repo.as_str())).collect();
+        assert_eq!(said, [("12", "idle", "obelisk"), ("923", "working", "obelisk"), ("P7", "waiting", "labyrinth"), ("SES", "open", "redbox")]);
+        assert_eq!((units[1].step, units[1].arg.as_str()), (Some(4), "go test ./..."));
+    }
+
+    #[test]
+    fn lists_what_waits_on_a_person() {
+        let reply = json!({"items": [{"kind": "shelved", "ref": "obelisk#9", "title": "t", "since": 5, "action": {"href": "h"}}]});
+        let graph = json!({"nodes": [
+            {"kind": "andon", "item": "workshop/obelisk#5011", "label": "needs  access", "since": "2026-12-10T00:00:00Z", "meta": {"helper_kind": "session"}},
+            {"kind": "andon", "item": "labyrinth#1", "label": "another mason's", "meta": {"helper_kind": "mason"}},
+            {"kind": "ticket", "item": "labyrinth#2", "meta": {"helper_kind": "session"}},
+        ]});
+        let items = needs(&reply, &graph, "https://f").items;
+        assert_eq!(items.len(), 2);
+        assert_eq!((items[0].kind.as_str(), items[0].href.as_str()), ("shelved", "h"));
+        assert_eq!((items[1].about.as_str(), items[1].title.as_str()), ("obelisk#5011", "needs access"));
+        assert_eq!((items[1].href.as_str(), items[1].since), ("https://f/obelisk/issues/5011", Some(1796860800.0)));
+    }
+
+    #[test]
+    fn skips_the_hosted_queues_among_the_nodes() {
+        let health = json!({"ready": {"redbox/comfyui": "NOT READY: dial: connection refused [x]", "redbox/llama": "ok 7ms"}});
+        let schedule = json!([{"node": "", "queued": null}, {"node": "redbox", "current": "studio", "active_leases": 1, "queued": [{"waiting": 2}]}]);
+        let found = nodes(&health, &schedule);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].runtimes, [("comfyui".into(), false, "connection refused".into()), ("llama".into(), true, "7ms".into())]);
+        assert_eq!(queue(&schedule), (1, 2));
+    }
 }

@@ -1,7 +1,7 @@
 //! What the wings show, as plain data: this machine, and who is at work on it
-//! and in the fleet. telemetry.rs fills these; draw.rs draws them. They can
-//! also be read from JSON, which is how the canned scenes for the off-screen
-//! renders come in.
+//! and in the fleet. telemetry.rs fills these; draw.rs and fleet.rs draw them.
+//! They can also be read from JSON, which is how the canned scenes for the
+//! off-screen renders come in.
 //!
 //! Sizes are in GiB, levels are 0 to 1, rates are bytes a second, durations
 //! are seconds.
@@ -76,6 +76,7 @@ pub struct Host {
 #[serde(default)]
 pub struct Session {
     pub name: String,
+    pub pid: Option<i64>,
     /// busy (working), shell (waiting on a command it started), waiting (on you) or idle.
     pub status: String,
     #[serde(rename = "for")]
@@ -91,9 +92,11 @@ pub struct Unit {
     pub key: String,
     pub mason: String,
     pub ticket: Option<i64>,
-    pub ident: Option<String>,
+    pub pull: Option<i64>,
+    /// What it is for, short: its ticket, else its pull request, else its kind.
+    pub ident: String,
     pub repo: String,
-    /// working, idle, no_turn, waiting_slot, blocked, error
+    /// working, waiting (for its turn), idle, error, or open: a host session, which does not say what it does
     pub state: String,
     #[serde(rename = "for")]
     pub held: f64,
@@ -120,13 +123,13 @@ pub struct Agent {
     pub up: f64,
 }
 
+/// The models on this machine's card, and who uses or waits for them.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
-pub struct Llm {
-    pub speed: f64,
-    pub answers: u64,
-    pub last: f64,
-    pub window: u64,
+pub struct Models {
+    pub loaded: Vec<String>,
+    pub leases: u64,
+    pub waiting: u64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -138,21 +141,34 @@ pub struct Shift {
     pub masons: u64,
     pub queued: u64,
     pub closed: u64,
-    /// Set once the answer is old.
-    pub age: Option<f64>,
+}
+
+/// Something in the fleet that waits on a person.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Need {
+    /// andon, shelved, or one that is not known here
+    pub kind: String,
+    /// What it is about: "repo#number".
+    #[serde(rename = "ref")]
+    pub about: String,
+    pub title: String,
+    /// When it began to wait, in unix seconds.
+    pub since: Option<f64>,
+    pub href: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Needs {
-    pub total: u64,
-    /// (kind, how many), the commonest first.
-    pub kinds: Vec<(String, u64)>,
+    /// In the fleet's own order of urgency.
+    pub items: Vec<Need>,
+    /// Set once the answer is old.
     pub age: Option<f64>,
 }
 
 /// The fleet's services as this node sees them. `reachable` is None on a
-/// machine that is in no fleet.
+/// machine that is in no fleet, and false when none of its sources answers.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct FleetInfo {
@@ -166,8 +182,12 @@ pub struct FleetInfo {
     pub waiting: u64,
     pub error: Option<String>,
     pub agent: Option<Agent>,
-    pub ci: Option<Vec<String>>,
-    pub llm: Option<Llm>,
+    /// The sources that do not answer while others do, as (source, reason).
+    pub faults: Vec<(String, String)>,
+    /// None where no foreman runs on this machine.
+    pub models: Option<Models>,
+    /// Where the fleet's repositories have their pages.
+    pub forge: Option<String>,
     pub shift: Option<Shift>,
     pub needs: Option<Needs>,
     /// (provider, percent used, ceiling as a share), the fullest first.
@@ -181,6 +201,16 @@ pub struct Fleet {
     pub sessions: Vec<Session>,
     pub workspaces: Vec<Unit>,
     pub fleet: FleetInfo,
+    /// When this was read, in unix seconds.
+    pub now: f64,
+}
+
+/// What a click on something in a wing leads to.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    Url(String),
+    /// The process of a Claude session on this machine.
+    Session(i64),
 }
 
 /// A canned scene for the off-screen renders: {"host": ..., "fleet": ...}.

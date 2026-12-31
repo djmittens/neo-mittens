@@ -1,5 +1,5 @@
 [Desktop Entry]
-# Overwatch on the Super+R board (powerplant/launcher). The board starts it
+# Overwatch on the Super+R board (delos-shell/). The board starts it
 # with uwsm-app, in a systemd scope of its own, so the game isn't held to
 # the 24G memory cap on the terminal tab bnetswitch would otherwise run in.
 # The ansible bnetswitch role links this into ~/.local/share/applications.

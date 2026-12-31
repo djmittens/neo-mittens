@@ -1,4 +1,4 @@
-"""What the Delos-themed popups here share (volume-osd, launcher).
+"""What the Delos-themed popups here share. Today that is volume-osd alone; the board is in Rust (delos-shell/).
 
 Two things: the theme (the palette in ../delos/palette.css and the panel
 frame drawn from it), and the plumbing of a popup that stays resident so that
@@ -105,11 +105,6 @@ def unroll_class():
         Unroll(child, line_colour, bar)   `bar()` gives the strip's height when asked
         .open(delay, hold, unroll)        milliseconds: before the strip, the strip alone, the unrolling
         .close(roll)                      rolls up to the strip in `roll` ms and stays there
-        .emerge(side, delay, grow, trace) for a panel that belongs to the one beside it: its strip grows
-                                          sideways out of that one ("left": this panel stands to the
-                                          left, so out of its own right edge), its outline is traced
-                                          down from the strip's two ends, and then it is all there
-        .retract(side, ms)                what it holds goes at once; the strip draws back in
         .stand()                          all of it, at once
 
     GTK is loaded here, on first use, so that importing this module stays cheap.
@@ -132,8 +127,6 @@ def unroll_class():
             self.line = Gdk.RGBA()
             self.line.parse(line_colour)
             self.shown = None  # how many pixels from the top are let through; None is all of it
-            self.pieces = None  # or: the boxes (x, y, wide, high) that are let through, and
-            self.bright = ()  # the bright ends of whatever is being traced
             self.motion = None  # a function of the milliseconds since it began, giving `shown`
             self.began = None
             self.ticking = 0
@@ -150,15 +143,7 @@ def unroll_class():
                 snapshot.push_opacity(0.004)
                 self.snapshot_child(child, snapshot)
                 snapshot.pop()
-            if self.pieces is not None:
-                for x, y, wide, high in self.pieces:
-                    if wide > 0 and high > 0:
-                        snapshot.push_clip(Graphene.Rect().init(x, y, wide, high))
-                        self.snapshot_child(child, snapshot)
-                        snapshot.pop()
-                for x, y, wide, high in self.bright:
-                    snapshot.append_color(self.line, Graphene.Rect().init(x, y, wide, high))
-            elif self.shown is None:
+            if self.shown is None:
                 self.snapshot_child(child, snapshot)
             elif self.shown > 0:
                 wide = self.get_width()
@@ -168,18 +153,9 @@ def unroll_class():
                 if self.shown < self.get_height():  # the edge it is unrolling at
                     snapshot.append_color(self.line, Graphene.Rect().init(0, self.shown - 1, wide, 1))
 
-        def put(self, state):
-            """Takes what a motion gives: a height, or (pieces, bright ends). Returns whether anything changed."""
-            before = (self.shown, self.pieces, self.bright)
-            if isinstance(state, tuple):
-                self.pieces, self.bright = state
-            else:
-                self.shown, self.pieces, self.bright = state, None, ()
-            return before != (self.shown, self.pieces, self.bright)
-
         def run(self, motion):
             self.motion, self.began = motion, None
-            self.put(motion(0)[0])
+            self.shown = motion(0)[0]
             self.queue_draw()
             if not self.ticking:
                 self.ticking = self.add_tick_callback(self.tick)
@@ -188,8 +164,9 @@ def unroll_class():
             now = clock.get_frame_time() / 1000
             if self.began is None:
                 self.began = now
-            state, over = self.motion(now - self.began)
-            if self.put(state):
+            before = self.shown
+            self.shown, over = self.motion(now - self.began)
+            if self.shown != before:
                 self.queue_draw()
             if over:
                 self.ticking = 0
@@ -223,46 +200,11 @@ def unroll_class():
 
             self.run(motion)
 
-        def emerge(self, side, delay, grow, trace):
-            self.warm = True
-
-            def motion(since):
-                wide, high = self.get_width(), self.get_height()
-                bar = min(self.bar(), high)
-                if since < delay or not high:
-                    return ((), ()), False
-                if since < delay + grow:  # the strip, out of the panel beside it
-                    part = 1 - (1 - (since - delay) / grow) ** 2
-                    reach = round(wide * part)
-                    left = wide - reach if side == "left" else 0
-                    head = left if side == "left" else reach - 1
-                    return (((left, 0, reach, bar),), ((head, 0, 1, bar),)), False
-                part = (since - delay - grow) / trace
-                if part >= 1:
-                    return None, True
-                down = round((high - bar) * (1 - (1 - part) ** 2))  # its two sides, traced down from the strip
-                return (((0, 0, wide, bar), (0, bar, 2, down), (wide - 2, bar, 2, down)),
-                        ((0, bar + down - 2, 2, 2), (wide - 2, bar + down - 2, 2, 2))), False
-
-            self.run(motion)
-
-        def retract(self, side, ms):
-            def motion(since):
-                wide, high = self.get_width(), self.get_height()
-                bar = min(self.bar(), high)
-                if since >= ms:
-                    return ((), ()), True
-                reach = round(wide * (1 - since / ms))
-                left = wide - reach if side == "left" else 0
-                return (((left, 0, reach, bar),), ()), False
-
-            self.run(motion)
-
         def stand(self):
             if self.ticking:
                 self.remove_tick_callback(self.ticking)
                 self.ticking = 0
-            self.shown, self.pieces, self.bright = None, None, ()
+            self.shown = None
             self.queue_draw()
 
     _unroll_class = Unroll

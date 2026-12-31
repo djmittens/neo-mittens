@@ -1,0 +1,44 @@
+---
+# delos_board role
+# Builds delos-board (Rust), the Super+R board. powerplant/delos-board in this
+# repo is a link to the release binary, so it is on PATH via the
+# bootstrap.sh-managed PATH block. GTK comes with the system_packages role.
+#
+# Skipped if cargo isn't installed. A running board keeps the old build until
+# the next login.
+
+- name: Resolve cargo location
+  ansible.builtin.command: which cargo
+  register: cargo_check
+  changed_when: false
+  failed_when: false
+
+- name: Set cargo path fact
+  ansible.builtin.set_fact:
+    cargo_path: >-
+      {{
+        cargo_check.stdout if cargo_check.rc == 0
+        else (target_home ~ '/.cargo/bin/cargo')
+      }}
+
+- name: Check cargo binary exists
+  ansible.builtin.stat:
+    path: "{{ cargo_path }}"
+  register: cargo_stat
+
+- name: Skip delos-board build (cargo not found)
+  ansible.builtin.debug:
+    msg: >
+      cargo not found on PATH or at ~/.cargo/bin/cargo. Install rustup
+      (curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh)
+      and re-run, or run `cd delos-shell && cargo build --release` manually.
+  when: not cargo_stat.stat.exists
+
+# cargo decides what is out of date, so this follows the sources
+- name: Build delos-board (release)
+  ansible.builtin.command:
+    cmd: "{{ cargo_path }} build --release"
+    chdir: "{{ neo_mittens_root }}/delos-shell"
+  when: cargo_stat.stat.exists
+  register: delos_board_build
+  changed_when: "'Compiling' in delos_board_build.stderr"

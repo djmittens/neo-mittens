@@ -501,6 +501,16 @@ build_tix() {
 
 build_tix
 
+# Prints the cargo to build with, or nothing. Most users will have it on PATH;
+# if not, fall back to the standard rustup install location at ~/.cargo/bin/.
+find_cargo() {
+  if command -v cargo >/dev/null 2>&1; then
+    echo "cargo"
+  elif [ -x "$HOME/.cargo/bin/cargo" ]; then
+    echo "$HOME/.cargo/bin/cargo"
+  fi
+}
+
 # 4d) Build bnetswitch (Linux-only Battle.net account switcher).
 #     Compiles with cargo if available, then symlinks the release binary
 #     into powerplant/ so it lands on PATH alongside other neo-mittens
@@ -522,15 +532,8 @@ build_bnetswitch() {
     return 0
   fi
 
-  # Resolve cargo. Most users will have it on PATH; if not, fall back to
-  # the standard rustup install location at ~/.cargo/bin/.
-  local cargo_cmd=""
-  if command -v cargo >/dev/null 2>&1; then
-    cargo_cmd="cargo"
-  elif [ -x "$HOME/.cargo/bin/cargo" ]; then
-    cargo_cmd="$HOME/.cargo/bin/cargo"
-  fi
-
+  local cargo_cmd
+  cargo_cmd="$(find_cargo)"
   if [ -z "$cargo_cmd" ]; then
     echo "SKIP: cargo not found; install rustup to build bnetswitch"
     echo "      (curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh)"
@@ -558,6 +561,33 @@ build_bnetswitch() {
 }
 
 build_bnetswitch
+
+# 4e) Build delos-board, the Super+R board (Linux-only: GTK 4 on Wayland).
+#     powerplant/delos-board is a link to the release binary, so it is on PATH.
+build_delos_board() {
+  if [ "$(uname -s)" != "Linux" ]; then
+    echo "SKIP: delos-board is Linux-only ($(uname -s) detected)"
+    return 0
+  fi
+  if ! pkg-config --exists gtk4 gtk4-layer-shell-0 2>/dev/null; then
+    echo "SKIP: delos-board needs gtk4 and gtk4-layer-shell"
+    return 0
+  fi
+  local cargo_cmd
+  cargo_cmd="$(find_cargo)"
+  if [ -z "$cargo_cmd" ]; then
+    echo "SKIP: cargo not found; install rustup to build delos-board"
+    return 0
+  fi
+  echo "Building delos-board (release)..."
+  if (cd "$SCRIPT_DIR/delos-shell" && "$cargo_cmd" build --release --quiet 2>&1); then
+    echo "OK: delos-board built"
+  else
+    echo "WARN: delos-board build failed; Super+R will not work"
+  fi
+}
+
+build_delos_board
 
 # 4c) Add repo root and app/ to PYTHONPATH for ralph package imports
 install_pythonpath_block "$HOME/.profile" "$SCRIPT_DIR"

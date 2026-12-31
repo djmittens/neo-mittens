@@ -45,6 +45,8 @@
       tags: [gamewatcher, user]
     - role: bnetswitch
       tags: [bnetswitch, user]
+    - role: delos_board
+      tags: [delos_board, user]
     - role: obelisk_node
       tags: [obelisk, user]
 

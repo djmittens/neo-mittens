@@ -98,7 +98,7 @@ window {
   /* the list fills from the top, a row at a time (the turns are below):
      each is its outline first and then itself, and both simply appear.
      That is how the show's screens build (delos: DESIGN.md section 7) and what the
-     board's tiles do (powerplant/launcher). */
+     board's tiles do (delos-shell/). */
   animation: dl-appear 1ms linear backwards;
 }
 /* what a row holds: 24 ms after its outline */

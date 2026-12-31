@@ -1,5 +1,4 @@
 //! How a typed query picks tiles, and how the selection moves over them.
-//! Ported from powerplant/launcher.
 
 /// Tiles per row, per section: windows, apps, actions.
 pub const COLUMNS: [usize; 3] = [4, 9, 9];
@@ -18,9 +17,20 @@ fn word_score(word: &str, text: &str) -> f64 {
             80.0
         };
     }
-    // the letters in order, close together: "ffx" for firefox
+    let score = in_order(&typed, &letters);
+    if score > 0.0 || typed.len() < 5 {
+        return score;
+    }
+    // A slip of the finger: one letter too many ("overwattch") or two swapped
+    // ("ovrewatch"). It fits once one of its letters is left out, for less.
+    let without = |n: usize| [&typed[..n], &typed[n + 1..]].concat();
+    (0..typed.len()).map(|n| in_order(&without(n), &letters)).fold(0.0, f64::max).div_euclid(2.0)
+}
+
+/// The letters of `typed` in order in `letters`, close together ("ffx" for firefox); 0 is no fit.
+fn in_order(typed: &[char], letters: &[char]) -> f64 {
     let (mut position, mut first) = (0, None);
-    for letter in &typed {
+    for letter in typed {
         match letters[position..].iter().position(|found| found == letter) {
             Some(offset) => {
                 position += offset;
@@ -115,7 +125,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scores_as_the_python_board_did() {
+    fn scores_a_query() {
         assert_eq!(match_score("", "Firefox", ""), 1.0);
         assert_eq!(match_score("fire", "Firefox", ""), 100.0 - 7.0 * 0.05);
         assert_eq!(match_score("fox", "Firefox", ""), 60.0 - 7.0 * 0.05);
@@ -123,6 +133,11 @@ mod tests {
         assert_eq!(match_score("ffx", "Firefox", ""), 40.0 - 4.0 * 3.0 - 7.0 * 0.05);
         assert_eq!(match_score("browser", "Firefox", "web browser"), 30.0 - 7.0 * 0.05);
         assert_eq!(match_score("zzz", "Firefox", "web browser"), 0.0);
+        // one letter too many, two swapped, and a word too short for that
+        assert!(match_score("overwattch", "Overwatch", "") > 0.0);
+        assert!(match_score("ovrewatch", "Overwatch", "") > 0.0);
+        assert!(match_score("overwattch", "Overwatch", "") < match_score("ovrwtch", "Overwatch", ""));
+        assert_eq!(match_score("fxif", "Firefox", ""), 0.0);
     }
 
     #[test]

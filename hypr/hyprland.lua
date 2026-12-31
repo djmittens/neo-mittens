@@ -143,9 +143,9 @@ hl.workspace_rule({ workspace = "3", monitor = ultrawide })
 -- with the session; outside it, the tmux server survives a compositor crash.
 local terminal    = "uwsm-app -s app.slice -- ghostty"
 local fileManager = "uwsm-app -- thunar"
--- The board: open windows, apps and actions as tiles (powerplant/launcher).
+-- The board: open windows, apps and actions as tiles (delos-shell/).
 -- Pressing its key again closes it instead of opening a second one.
-local menu        = "launcher"
+local menu        = "delos-board"
 local emoji       = "~/.config/wofi/emoji.sh"
 
 
@@ -165,7 +165,7 @@ hl.on("hyprland.start", function()
     -- The volume popup and the Super+R board. Their keys would start them
     -- too; this keeps the first key press from being the slow one.
     hl.exec_cmd("uwsm-app -- volume-osd daemon")
-    hl.exec_cmd("uwsm-app -- launcher daemon")
+    hl.exec_cmd("uwsm-app -- delos-board daemon")
     hl.exec_cmd("uwsm-app -s b -- swww-slideshow")
     -- Ghostty requires -e to run a command instead of parsing it as configuration.
     -- -A attaches to "main" if it survived a compositor restart, else creates it.
@@ -384,8 +384,9 @@ for _, namespace in ipairs({ "waybar", "wofi", "notifications" }) do
 end
 
 -- Delos things assemble instead of fading in: a wofi menu's rows flash in
--- one after another, and the board (powerplant/launcher) and the volume
--- popup (powerplant/volume-osd) unfold from a line. They do that themselves,
+-- one after another, the board (delos-shell/; its layer is "launcher")
+-- unrolls from its top strip, and the volume popup (powerplant/volume-osd)
+-- does likewise. They do that themselves,
 -- so the compositor must not fade them as well. The frosted glass of those
 -- two is not set above either: GTK 4 asks for that blur itself, and Hyprland
 -- then ignores a `blur` rule for the surface.
